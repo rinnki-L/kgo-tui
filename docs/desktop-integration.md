@@ -1,6 +1,6 @@
-# kgo-tui 桌面集成：M1 已实现与可行性评估（phase 2）
+# kgo-tui 桌面集成：M1/M2 已实现与可行性评估（phase 2）
 
-本文评估 MPRIS、系统媒体键、桌面通知、托盘与自动更新，给出「做 / 不做 / 条件做」的结论、Go 生态中的真实库、Linux 现实约束，以及可以直接排期的架构落点。**MPRIS 的 M1 已经落地（见「M1 已实现」小节），下文 §1–§11 保留完整的评估与取舍分析，作为后续阶段的依据，不因 M1 完成而删除。** 结论以评估基线 `b3069c0` 的 `Playback`/`Queue`/TUI 能力为准（评估期间仓库继续有提交，若后续播放接口变化需复核 §3.2）。
+本文评估 MPRIS、系统媒体键、桌面通知、托盘与自动更新，给出「做 / 不做 / 条件做」的结论、Go 生态中的真实库、Linux 现实约束，以及可以直接排期的架构落点。**MPRIS 的 M1 与桌面通知的 M2 均已落地（分别见「M1 已实现」「M2 已实现」小节），下文 §1–§11 保留完整的评估与取舍分析，作为后续阶段的依据，不因实现完成而删除。** 结论以评估基线 `b3069c0` 的 `Playback`/`Queue`/TUI 能力为准（评估期间仓库继续有提交，若后续播放接口变化需复核 §3.2）。
 
 前置约束来自项目本身：
 
@@ -36,8 +36,32 @@
 **下一步**
 
 - TUI `DesktopPort` 接线（§8.2）：补齐队列动作、曲目元数据与 TUI 侧 `SeekSeq`，替换 `cmd` 临时维护的 seek 序号。
-- M2：桌面通知（切歌 / 播放失败，见 §5），含开关、合并与假服务测试；尚未实现。
+- M2：桌面通知（切歌 / 播放失败，见 §5）已于 `b4a80ca` 落地，见「M2 已实现」小节。
 - M3：版本检查（见 §7.2），需先有 Release；`buildVersion` 已可由 ldflags 注入，但检查逻辑尚未实现。
+
+## M2 已实现（落地状态）
+
+桌面通知的 M2 已随 `b4a80ca` 落地并装配进主二进制。下面只记录**实际落地、实现偏差与未接线项**；选型、触发与限流建议、测试方案仍见 §5，不因实现完成而删除。
+
+**实际落地**
+
+- `internal/desktop/notify.go`（`b4a80ca`）：`Notifier` 直连 `org.freedesktop.Notifications`，`StartNotifier` 先用 `NameHasOwner` 确认通知服务存在；服务不在或总线不可用则连接失败，由 `cmd` 静默降级，不影响 TUI 启动。`Notify` 只入队（容量 16，满则丢弃并记日志），D-Bus 调用在独立 worker 串行执行，不阻塞 UI。
+- 调用符合 §5.2 的形态：`app_name="kgo-tui"`、复用上次返回的 id 作 `replaces_id`、`app_icon="kgo-tui"`、`actions=[]`、`hints` 带 `urgency` 与 `desktop-entry`、`timeout=5000` ms。切歌 `summary="正在播放"`、`body="标题 — 歌手 · 专辑"`；错误 `summary="kgo-tui 播放失败"`、`body` 为已脱敏中文原因（**不含原始 error、URL、token**）。
+- 限流按**同摘要 5 秒去重**（`notificationDedupe`），同一摘要复用 `replaces_id` 合并展示；这是与 §5.3 初步建议的偏差，并未实现「切歌 500–750ms 合并 / 错误 30 秒去重」。单次调用 2 秒 context 超时（`notificationCallTimeout`）；首次发送失败（服务消失 / 权限拒绝）后本进程内禁用通知，只记一条日志。
+- `cmd` 触发点（`cmd/kgo-tui/desktop.go`）：每 500ms 轮询播放快照时，`notifyPlayback` 只在状态**跃迁到 Error** 时发一次中文原因通知（未登录 / 无版权 / VIP-only 等，兜底不回显原始错误），持续 Error 或重复轮询不重复弹——**已生效**。切歌路径 `rememberTrack` 在「曲目 ID 变化且进入 Playing 态」且开关开启时调用 `Notifier.Notify`。
+- 配置（`internal/desktop/notify_config.go`）：独立 `~/.config/kgo-tui/desktop.json`（由 `cmd` 读取，不并入整文件回写的 `config.json`），只有两个字段——`enable_notifications`（总开关，默认 `true`）与 `notify_track_change`（切歌通知，默认 `false`）。错误通知随总开关开启、默认开，**没有单独的 `notify_errors` 字段**。文件缺失或解析失败都回退默认值（解析失败只记一次性警告，不覆盖原文件）；`KGO_DESKTOP=off` 同时关闭通知（整个桌面集成跳过）。
+- 测试（`b4a80ca`）：私有 `dbus-daemon` + 假 `org.freedesktop.Notifications` 服务集成测试，覆盖调用参数、同摘要去重与服务缺失降级；通知映射与配置默认值有纯函数单测。
+
+**限制 / 未接线项**
+
+- **切歌通知暂不触发**：触发点已接在曲目快照 `Publish`（TUI `DesktopPort.Publish` → `desktopRuntime.Publish` → `rememberTrack`），但 TUI 尚未调用 `Publish`，因此当前实际只会弹出「播放失败」通知；等 TUI `DesktopPort` 接线（§8.2）后切歌通知才会生效。
+- 去重粒度是「同摘要 5 秒」，与 §5.3 的初步建议不同；若真机上觉得吵或漏报，再按实际体验调整。
+- 托盘、自更新 / 版本检查仍未实现（见 §6、§7），不属于 M2。
+
+**下一步**
+
+- TUI `DesktopPort` 接线（§8.2）：补齐队列动作与曲目元数据，同时让切歌通知生效。
+- M3：版本检查（见 §7.2），需先有 Release；检查逻辑尚未实现。
 
 ## 1. 结论速览
 
@@ -45,7 +69,7 @@
 | --- | --- | --- | --- |
 | MPRIS（D-Bus） | **做** | Linux 桌面媒体控制的事实标准；纯 Go 可实现，无 cgo；无 D-Bus 时静默降级 | M1 |
 | 系统媒体键 | **只做 MPRIS，不直接抓键** | KDE/GNOME/蓝牙 AVRCP 都消费 MPRIS；直接抓键要 X11 或 Wayland portal，破坏终端边界 | M1 随 MPRIS 获得，不单独做 |
-| 桌面通知 | **条件做** | 只做「切歌 / 播放失败」两类，默认切歌关、错误开，可整体关闭；D-Bus 直连，不调 `notify-send` | M2 |
+| 桌面通知 | **M2 已实现** | 只做「切歌 / 播放失败」两类，默认切歌关、错误开，可整体关闭；D-Bus 直连，不调 `notify-send`（切歌通知待 TUI `Publish` 接线） | M2 |
 | 托盘 | **不做** | 终端应用没有可恢复的 GUI 窗口；图标/DesktopEntry/生命周期成本高，tmux/systemd 是更好的常驻方案 | 不排期 |
 | 自动更新（自替换二进制） | **不做** | 包管理器所有权、签名信任与回滚风险远大于收益 | 不排期 |
 | 版本检查（只提示新版） | **条件做** | 无副作用，但仓库当前没有发布产物，需先有 Release | M3 |
@@ -250,7 +274,7 @@ KDE 媒体键、GNOME 顶栏、蓝牙耳机 AVRCP（经 `mpris-proxy`）都消�
 
 ## 5. 桌面通知
 
-**结论：条件做——只发「切歌」与「播放失败」，D-Bus 直连 `org.freedesktop.Notifications`，不调 `notify-send`，可整体关闭。**
+**结论：M2 已实现——只发「切歌」与「播放失败」，D-Bus 直连 `org.freedesktop.Notifications`，不调 `notify-send`，可整体关闭；落地状态见「M2 已实现」小节，下文 §5.1–§5.4 保留原评估分析。**
 
 ### 5.1 为什么不用 `notify-send`
 
@@ -286,6 +310,8 @@ KDE 媒体键、GNOME 顶栏、蓝牙耳机 AVRCP（经 `mpris-proxy`）都消�
 - 默认值建议：**切歌通知关闭、错误通知开启**。理由：MPRIS 已让桌面显示「正在播放」；切歌通知在频繁切歌时很吵。两个开关都可在设置里改。
 - 通知调用在 desktop goroutine 内异步执行，2s context 超时；首次失败（服务不存在/权限拒绝）后本进程内禁用，只记一次 debug 日志，不打扰用户。
 - 无 D-Bus 会话（SSH、纯 TTY）时完全跳过。
+
+> **实现偏差（`b4a80ca`，细节见「M2 已实现」）**：实际去重为「同摘要 5 秒」并复用 `replaces_id`，未实现 500–750ms 合并与错误 30 秒去重；默认值与上述建议一致，但开关落在 `desktop.json` 的 `enable_notifications` / `notify_track_change`，没有设置界面。切歌触发点已接在快照 `Publish`，但 TUI 尚未调用 `Publish`，故暂不触发。
 
 ### 5.4 库与测试
 
@@ -569,6 +595,8 @@ func WithAddress(addr string) Option
 - 无 D-Bus：所有功能跳过；应用行为与 v1 完全一致。
 - 回退：删除 `internal/desktop/` 与 `cmd` 的桥接文件即可；`desktop.json` 留着也无害。
 
+> M2 实际读取的字段只有 `enable_notifications`（默认 true）与 `notify_track_change`（默认 false）：错误通知随总开关开启、默认开，没有 `notify_errors`；`mpris` / `version_check` 仍是规划项，尚未落盘（见 §7、§8.6）。
+
 ### 8.6 阶段顺序与任务拆分
 
 | 阶段 | 内容 | 依赖 | 验收 |
@@ -578,7 +606,7 @@ func WithAddress(addr string) Option
 | M1b | MPRIS Root + Player 属性（只读）、总线名与多实例、`prop`/`introspect` | M1a | `gdbus introspect` 属性类型正确；`playerctl metadata/status/position` 可读 |
 | M1c | MPRIS 动作（Play/Pause/PlayPause/Next/Prev/Seek/SetPosition/Volume/Shuffle/Quit） | M1b | 桌面媒体键与 `playerctl` 控制生效；`Update` 无阻塞；race 通过 |
 | M1d | `Seeked`、`PropertiesChanged`、`Metadata`、`PlaybackStatus` 同步 | M1c | seek 后客户端收到 `Seeked`；曲目切换元数据更新；位置不发信号 |
-| M2 | 通知（切歌/错误、开关、合并、假服务测试） | M1a | 假服务断言通过；无通知服务时静默 |
+| M2（已实现 `b4a80ca`） | 通知（切歌/错误、开关、去重、假服务测试）；切歌通知待 TUI `Publish` 接线 | M1a | 假服务断言通过；无通知服务时静默 |
 | M3 | 版本检查（需先有 Release 与可注入版本号） | 发布流程 | 单测覆盖缓存/限流/失败；仅提示 |
 | M4（条件） | 封面 `artUrl` 落盘、严格 `Stop` 状态、托盘 | 用户需求 | 单独评估，不在 M1–M3 内 |
 
@@ -590,7 +618,7 @@ func WithAddress(addr string) Option
 | --- | --- | --- | --- | --- |
 | MPRIS | `github.com/godbus/dbus/v5 v5.2.4`（纯 Go）；可选 `prop`/`introspect` 子包 | 会话总线 socket 读写（`$DBUS_SESSION_BUS_ADDRESS`，通常 `/run/user/<uid>/bus`）；无 root、无 system bus | 编译/单测无影响；集成测试需 `dbus-daemon`，缺失则 skip；可选 `apt-get install dbus` | `desktop.json` 设 `mpris:false` 或 `KGO_DESKTOP=off`；删除桥接代码；无 D-Bus 自动降级 |
 | 系统媒体键 | 无（复用 MPRIS） | 由桌面环境转发 | 无 | 同 MPRIS |
-| 桌面通知 | 无（复用 godbus） | 会话总线 + 通知服务（KDE/GNOME 默认有；裸窗口管理器可能没有）；无 portal 需求（非 Flatpak） | 假通知服务集成测试；无额外二进制 | `notifications:false`；服务缺失自动禁用 |
+| 桌面通知（M2 已实现） | 无（复用 godbus） | 会话总线 + 通知服务（KDE/GNOME 默认有；裸窗口管理器可能没有）；无 portal 需求（非 Flatpak） | 假通知服务集成测试；无额外二进制 | `enable_notifications:false`；服务缺失自动禁用 |
 | 托盘 | `fyne.io/systray v1.12.2`（Linux 纯 Go）+ godbus；图标/`.desktop` 资源 | `org.kde.StatusNotifierWatcher`（KDE 默认有；GNOME 需扩展） | 需新增 tray 冒烟测试；资源校验 | 不引入；若引入，删除包与资源即可 |
 | 自动更新（自替换） | `github.com/minio/selfupdate v0.6.0`（纯 Go，minisign）如将来做 | 目标目录写权限、签名密钥管理、发布基础设施 | 需要签名/校验测试，CI 复杂 | 不做；只能手工回滚 |
 | 版本检查 | 标准库 `net/http`（已在用） | 出站 HTTPS 到 GitHub API；限流 60/h/IP（未登录） | `httptest` 单测 | `version_check:false`；网络失败静默 |
