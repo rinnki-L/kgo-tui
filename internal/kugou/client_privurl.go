@@ -264,7 +264,7 @@ type privURLItem struct {
 	Quality     string          `json:"quality"`
 	Status      json.RawMessage `json:"status"`
 	Privilege   json.RawMessage `json:"privilege"`
-	FailProcess json.RawMessage `json:"fail_process"`
+	FailProcess json.RawMessage `json:"fail_process"` // 数字位掩码，语义待验证，暂不参与判定
 	Info        privURLInfo     `json:"info"`
 }
 
@@ -284,15 +284,18 @@ type privURLInfo struct {
 func (i privURLItem) entry() PrivURLEntry {
 	plain := firstHTTPURL(i.Info.TrackerURL)
 	encrypted := firstHTTPURL(i.Info.EnTrackerURL)
+	privilege := int(rawInt64(i.Privilege))
 	entry := PrivURLEntry{
-		Quality:       strings.TrimSpace(i.Quality),
-		BitRate:       normalizeBitRate(rawInt64(i.Info.BitRate)),
-		Size:          rawInt64(i.Info.FileSize),
-		URL:           plain,
-		BackupURL:     nonEmptyURLs(i.Info.TrackerURL),
-		Status:        int(rawInt64(i.Status)),
-		Privilege:     int(rawInt64(i.Privilege)),
-		Paid:          int(rawInt64(i.Privilege)) > 0 || int(rawInt64(i.FailProcess)) > 0,
+		Quality:   strings.TrimSpace(i.Quality),
+		BitRate:   normalizeBitRate(rawInt64(i.Info.BitRate)),
+		Size:      rawInt64(i.Info.FileSize),
+		URL:       plain,
+		BackupURL: nonEmptyURLs(i.Info.TrackerURL),
+		Status:    int(rawInt64(i.Status)),
+		Privilege: privilege,
+		// 概念版把付费/权限拦截放在 privilege（>0），fail_process 是数字位掩码，
+		// 语义未验证，不作为判定依据（见 docs 的待验证项）。
+		Paid:          privilege > 0,
 		EncryptedFmt:  strings.ToLower(strings.TrimSpace(i.Info.EnExtName)),
 		EncryptedSize: rawInt64(i.Info.EnFileSize),
 	}
