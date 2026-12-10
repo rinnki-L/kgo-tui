@@ -17,8 +17,11 @@ const (
 	initialBufferBytes = 128 << 10 // 128KiB：首块到齐即可开始探针/解码
 	fetchChunkBytes    = 32 << 10  // 每次读取 HTTP body 的块
 	defaultWindowBytes = 64 << 20  // 单个音频流保留在内存的字节上限
-	defaultStallAfter  = 2 * time.Second
-	defaultRetryDelay  = 300 * time.Millisecond
+	// preparedWindowBytes 是预备下一首的流窗口上限：切换前不占用第二条
+	// 64MiB 缓冲，切换成功后再用 setWindowBytes 放宽到正常上限。
+	preparedWindowBytes = 8 << 20
+	defaultStallAfter   = 2 * time.Second
+	defaultRetryDelay   = 300 * time.Millisecond
 )
 
 // ErrBufferLimit 表示音频流超过内存窗口上限，无法继续缓冲。
@@ -178,6 +181,31 @@ func (s *byteStream) Close() error {
 
 // wait 等待后台下载 goroutine 退出。
 func (s *byteStream) wait() { s.wg.Wait() }
+
+// setWindowBytes 在运行中提高内存窗口上限，用于预备的下一首切换后放宽缓冲
+// （预备阶段只保留较小的窗口，避免两条 64MiB 流同时常驻）。
+func (s *byteStream) setWindowBytes(n int64) {
+	if n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	if n > s.cfg.windowBytes {
+		s.cfg.windowBytes = n
+	}
+	s.mu.Unlock()
+}
+
+// errState 返回流当前错误（没有错误时为 nil）。预备会话在切换前用它判断
+// 是否已经不可用，避免把坏流接管到播放路径。
+func (s *byteStream) errState() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+// setOnStall 设置断供回调。只在流的读者 goroutine 中使用，因此不加锁；
+// 当前 session 接管预备流后用它恢复正常缓冲状态提示。
+func (s *byteStream) setOnStall(fn func(bool)) { s.cfg.onStall = fn }
 
 // waitBytes 等待缓冲达到 n 字节、到达 EOF 或失败。用于 128KiB 起步缓冲。
 // 调用方应保证 ctx 可被取消（Load 的 session ctx 在 Close 时取消）。

@@ -51,7 +51,12 @@ type Engine struct {
 	err      error
 	duration time.Duration
 	session  *playSession
+	next     *playSession // 已预热的下一首；只在 gapless 边界被当前 session 接管
+	nextWhy  string       // 最近一次无法无缝衔接的可读原因
 	closed   bool
+
+	gapless  atomic.Bool
+	trackSeq atomic.Uint64
 
 	tap           *spectrumTap
 	analyzer      *analyzer
@@ -116,6 +121,7 @@ func NewEngine(sink audio.Sink, opts ...Option) (*Engine, error) {
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	e.volume.Store(math.Float64bits(0.6))
+	e.gapless.Store(true)
 	flat := normalizeEQ(nil)
 	e.eq.Store(&flat)
 	e.spectrum.bars = make([]float32, SpectrumBars)
@@ -148,6 +154,11 @@ type playSession struct {
 	seekStart time.Duration // MP3 重连后帧起点的估算时刻
 	eq        eqProcessor   // 本会话的均衡器状态与系数
 	eqLast    *eqSettings   // 上一次加载的均衡器快照
+
+	// prefill 是预备下一首时已解出的第一块 PCM（重采样到设备采样率后）。
+	// 接管后先写出它，避免边界瞬间才开始解码；只由 session goroutine 消费。
+	prefill  [][2]float64
+	prefillN int
 }
 
 type controlMsg struct {
@@ -167,13 +178,17 @@ func (e *Engine) Load(ctx context.Context, src kugou.AudioSource) error {
 		return nil
 	}
 	old := e.session
+	oldNext := e.next
 	e.session = nil
+	e.next = nil
+	e.nextWhy = ""
 	e.status = StatusLoading
 	e.err = nil
 	e.duration = 0
 	e.mu.Unlock()
 
 	e.stopSession(old)
+	e.discardPrepared(oldNext)
 	e.posNs.Store(0)
 	e.bufferNs.Store(0)
 
@@ -213,6 +228,8 @@ func (e *Engine) Load(ctx context.Context, src kugou.AudioSource) error {
 		e.abortLoad(s, err)
 		return err
 	}
+	// MP3 若带 LAME delay/padding，解码器与重采样器之间做首尾裁剪。
+	decoder = applyTrim(info, decoder)
 	s.decoder = decoder
 	s.format = format
 	// ogg/wav 的时长由解码后的样本数精确得出：探测阶段只读取容器头，
@@ -380,7 +397,9 @@ func (e *Engine) Close() error {
 	}
 	e.closed = true
 	s := e.session
+	nx := e.next
 	e.session = nil
+	e.next = nil
 	e.status = StatusIdle
 	e.mu.Unlock()
 
@@ -390,6 +409,7 @@ func (e *Engine) Close() error {
 		s.cancel()
 		s.stream.Close()
 	}
+	e.discardPrepared(nx)
 	err := e.sink.Close()
 	e.wg.Wait()
 	return err
@@ -409,6 +429,183 @@ func (e *Engine) stopSession(s *playSession) {
 	s.cancel()
 	s.stream.Close()
 	<-s.done
+}
+
+// discardPrepared 释放一个尚未被接管的预备会话（没有 runSession goroutine，
+// 因此不需要等待 done）。Close/Load/替换下一首时调用。
+func (e *Engine) discardPrepared(s *playSession) {
+	if s == nil {
+		return
+	}
+	s.cancel()
+	if s.stream != nil {
+		s.stream.Close()
+	}
+	if s.decoder != nil {
+		_ = s.decoder.Close()
+	}
+	if s.stream != nil {
+		s.stream.wait()
+	}
+}
+
+// SetGapless 开启/关闭无缝衔接，默认开启。关闭时立即丢弃已预备的下一首，
+// 曲目边界退回“停到 Paused 再由 UI 起播下一首”的旧行为。
+func (e *Engine) SetGapless(on bool) {
+	e.gapless.Store(on)
+	if on {
+		return
+	}
+	e.mu.Lock()
+	nx := e.next
+	e.next = nil
+	e.mu.Unlock()
+	e.discardPrepared(nx)
+}
+
+// Gapless 报告是否启用无缝衔接（诊断/测试用）。
+func (e *Engine) Gapless() bool { return e.gapless.Load() }
+
+// TrackSeq 是跨曲目边界的计数：每次引擎在采样边界无缝切到下一首时 +1。
+// Playback 接口不含它，需要跟随边界的调用方可做类型断言。
+func (e *Engine) TrackSeq() uint64 { return e.trackSeq.Load() }
+
+// NextReady 报告是否已有一首预热的下一首等待接管。
+func (e *Engine) NextReady() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.next != nil
+}
+
+// NextReason 返回最近一次无法无缝衔接的可读原因；为空表示没有发生过回退。
+func (e *Engine) NextReason() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.nextWhy
+}
+
+// SetNext 为下一首提前建立流、探测、解码并预热第一块 PCM，不停止当前曲目。
+// 当前曲目到达采样边界时由 session goroutine 直接接管，不经过 Paused/Flush。
+//
+// 失败（地址不可用、格式损坏、抢占/关闭）只返回错误，当前曲目继续按旧路径
+// 播放；错误文本会写入 NextReason，便于 UI 展示。
+func (e *Engine) SetNext(ctx context.Context, src kugou.AudioSource) (err error) {
+	defer func() {
+		if err != nil {
+			e.mu.Lock()
+			e.nextWhy = fmt.Sprintf("预备下一首失败：%v", err)
+			e.mu.Unlock()
+		}
+	}()
+	if src.URL == "" {
+		return ErrNoSource
+	}
+	if !e.gapless.Load() {
+		return nil
+	}
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return nil
+	}
+	cur := e.session
+	e.mu.Unlock()
+	if cur == nil {
+		return errors.New("player: 当前没有曲目，无法预备下一首")
+	}
+	seq := e.trackSeq.Load()
+
+	sctx, cancel := context.WithCancel(e.ctx)
+	s := &playSession{
+		ctx:    sctx,
+		cancel: cancel,
+		ctrl:   make(chan controlMsg, 4),
+		done:   make(chan struct{}),
+	}
+	window := e.cfg.windowBytes
+	if window <= 0 || window > preparedWindowBytes {
+		window = preparedWindowBytes
+	}
+	streamCfg := streamConfig{
+		client:      e.cfg.client,
+		windowBytes: window,
+		stallAfter:  e.cfg.stallAfter,
+		retryDelay:  e.cfg.retryDelay,
+	}
+	s.stream = newByteStream(sctx, src.URL, src.Size, streamCfg)
+
+	info, err := probe(s.stream, src.Format)
+	if err != nil {
+		e.discardPrepared(s)
+		return err
+	}
+	s.info = info
+	if _, total := s.stream.downloaded(); total < 0 || total >= initialBufferBytes {
+		if err := s.stream.waitBytes(sctx, initialBufferBytes); err != nil {
+			e.discardPrepared(s)
+			return err
+		}
+	}
+	decoder, format, err := openDecoder(s.stream, info)
+	if err != nil {
+		e.discardPrepared(s)
+		return err
+	}
+	decoder = applyTrim(info, decoder)
+	s.decoder = decoder
+	s.format = format
+	if info.kind == "ogg" || info.kind == "wav" {
+		if format.SampleRate > 0 && decoder.Len() > 0 {
+			info.duration = time.Duration(decoder.Len()) * time.Second / time.Duration(format.SampleRate)
+			s.info = info
+		}
+	}
+	sinkFmt := e.sink.Format()
+	s.resample = beep.Resample(3, format.SampleRate, beep.SampleRate(sinkFmt.SampleRate), decoder)
+	s.eqLast = e.eq.Load()
+	s.eq.init(float64(sinkFmt.SampleRate), s.eqLast)
+	if err := e.prefill(s); err != nil {
+		e.discardPrepared(s)
+		return err
+	}
+
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		e.discardPrepared(s)
+		return nil
+	}
+	if e.session != cur || e.trackSeq.Load() != seq {
+		e.mu.Unlock()
+		e.discardPrepared(s)
+		return errors.New("player: 当前曲目已变化，放弃预备下一首")
+	}
+	old := e.next
+	e.next = s
+	e.nextWhy = ""
+	e.mu.Unlock()
+	e.discardPrepared(old)
+	return nil
+}
+
+// prefill 预解第一块重采样后的 PCM，接管时先写出它，减少边界处的解码延迟。
+// 缓冲区只在预备阶段分配一次，稳态播放路径不新增每帧分配。
+func (e *Engine) prefill(s *playSession) error {
+	buf := make([][2]float64, chunkFrames)
+	n := 0
+	for n < len(buf) {
+		m, ok := s.resample.Stream(buf[n:])
+		if err := s.resample.Err(); err != nil {
+			return fmt.Errorf("player: 预备下一首解码失败: %w", err)
+		}
+		n += m
+		if !ok || m == 0 {
+			break
+		}
+	}
+	s.prefill = buf
+	s.prefillN = n
+	return nil
 }
 
 func (e *Engine) fail(s *playSession, err error) {
@@ -542,6 +739,25 @@ func (e *Engine) runSession(s *playSession) {
 			continue
 		}
 
+		// 接管下一首时预解的第一块直接写出，边界处不重新等待解码。
+		if s.prefillN > 0 {
+			buf := s.prefill[:s.prefillN]
+			s.prefillN = 0
+			if err := e.writeChunk(s, buf, inter, mono, sinkRate); err != nil {
+				if errors.Is(err, audio.ErrClosed) || errors.Is(err, ErrClosed) {
+					return
+				}
+				e.fail(s, err)
+				return
+			}
+			select {
+			case m := <-s.ctrl:
+				e.applyCtrl(s, m)
+			default:
+			}
+			continue
+		}
+
 		n, ok := s.resample.Stream(raw)
 		if err := s.resample.Err(); err != nil {
 			e.fail(s, err)
@@ -549,6 +765,9 @@ func (e *Engine) runSession(s *playSession) {
 		}
 		if n == 0 {
 			if !ok {
+				if e.takeNext(s) {
+					continue
+				}
 				e.finish(s)
 				continue
 			}
@@ -632,6 +851,84 @@ func (e *Engine) updateBuffered(s *playSession) {
 		frac = 1
 	}
 	e.bufferNs.Store(int64(float64(s.info.duration) * frac))
+}
+
+// takeNext 在当前曲目 EOF 的采样边界接管已预备的下一首：同一个 Sink 继续
+// 写帧，不 Flush、不重建设备、不经过 Paused。返回 false 时调用方走 finish。
+func (e *Engine) takeNext(s *playSession) bool {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return false
+	}
+	if !e.gapless.Load() {
+		nx := e.next
+		e.next = nil
+		e.nextWhy = "已关闭无缝衔接，按原路径结束"
+		e.mu.Unlock()
+		e.discardPrepared(nx)
+		return false
+	}
+	nx := e.next
+	if nx == nil {
+		// 没有预备下一首是正常情况（队尾/未接线），不算回退错误。
+		e.mu.Unlock()
+		return false
+	}
+	e.next = nil
+	if nx.format.SampleRate != s.format.SampleRate || nx.format.NumChannels != s.format.NumChannels {
+		e.nextWhy = fmt.Sprintf("下一首 %dHz/%d 声道与当前 %dHz/%d 声道不同，已回退为常规切歌",
+			nx.format.SampleRate, nx.format.NumChannels, s.format.SampleRate, s.format.NumChannels)
+		e.mu.Unlock()
+		e.discardPrepared(nx)
+		return false
+	}
+	if err := nx.stream.errState(); err != nil {
+		e.nextWhy = fmt.Sprintf("预备下一首已失败：%v，已回退为常规切歌", err)
+		e.mu.Unlock()
+		e.discardPrepared(nx)
+		return false
+	}
+	e.duration = nx.info.duration
+	e.status = StatusPlaying
+	e.nextWhy = ""
+	e.mu.Unlock()
+
+	oldStream := s.stream
+	oldDecoder := s.decoder
+	s.stream = nx.stream
+	s.decoder = nx.decoder
+	s.resample = nx.resample
+	s.format = nx.format
+	s.info = nx.info
+	s.eq = nx.eq
+	s.eqLast = nx.eqLast
+	s.prefill = nx.prefill
+	s.prefillN = nx.prefillN
+	s.baseNs = 0
+	s.played = 0
+	s.seekStart = 0
+	s.eof = false
+	s.failed = false
+	// 接管后由当前会话负责关闭这些资源，避免 discardPrepared 重复释放。
+	nx.stream = nil
+	nx.decoder = nil
+	nx.cancel = func() {}
+
+	s.stream.setOnStall(func(w bool) { e.stall(s, w) })
+	s.stream.setWindowBytes(e.cfg.windowBytes)
+	e.posNs.Store(0)
+	e.bufferNs.Store(0)
+	e.updateBuffered(s)
+	e.trackSeq.Add(1)
+
+	oldStream.Close()
+	if oldDecoder != nil {
+		_ = oldDecoder.Close()
+	}
+	oldStream.wait()
+	e.notifySpectrum()
+	return true
 }
 
 // finish 到结尾：停在 Paused，位置给到 Duration。
@@ -724,7 +1021,7 @@ func (e *Engine) seekMP3(s *playSession, target time.Duration) error {
 	if err != nil {
 		return err
 	}
-	s.decoder = decoder
+	s.decoder = applyTrim(s.info, decoder)
 	s.format = format
 	s.resample = beep.Resample(3, format.SampleRate, beep.SampleRate(e.sink.Format().SampleRate), decoder)
 
