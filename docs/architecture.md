@@ -33,7 +33,7 @@
 | Bubble Tea | v2.3.0 | `charm.land/bubbletea/v2` |
 | Lip Gloss | v2.1.1 | `charm.land/lipgloss/v2` |
 | Bubbles | v2.2.2 | `charm.land/bubbles/v2` |
-| 二维码 | 待选（纯 Go） | 将登录 URL 转成二维码矩阵/PNG，不依赖 Node |
+| 二维码 | v0.0.0-20200617195104-da1b6568686e | `github.com/skip2/go-qrcode`，登录 URL → 模块矩阵；当前只在 TUI 画半块字符，不生成 PNG |
 | oto | v3.5.1 | `github.com/ebitengine/oto/v3`，输出设备；Linux 动态加载 ALSA，无需 cgo |
 | beep | v2.1.1 | `github.com/gopxl/beep/v2`，MP3/FLAC 解码、重采样、`speaker` 封装 |
 
@@ -46,7 +46,7 @@ v2 的形态决定架构：`View()` 返回 `tea.View`；`AltScreen`/`MouseMode` 
 三类执行体：
 
 1. **Bubble Tea 主 goroutine**：唯一拥有 UI 状态（`tui.Model`），`Update` 只做状态变换并返回 `tea.Cmd`。
-2. **`tea.Cmd` 派生的一次性 goroutine**：网络、封面下载/解码、磁盘读写，结果以 `tea.Msg` 回到 `Update`。
+2. **`tea.Cmd` 派生的一次性 goroutine**：网络、封面下载/解码/缩放、磁盘读写，结果以 `tea.Msg` 回到 `Update`。封面统一走 `internal/imagecache.Cache.Get`，一次调用完成下载、解码、缩放与缓存写入；`Update` 与 `View` 不接触 HTTP、图片解码或缩放（当前 TUI 尚未接入封面，右栏仍是占位图）。
 3. **长生命周期播放 goroutine**：HTTP 分片读取、解码、缓冲、写输出；另有独立 FFT 采样 goroutine。它们不碰 UI 状态，只维护快照供 UI 轮询。
 
 ```text
@@ -73,6 +73,7 @@ internal/tui/     Model/Update/View、页面、模态、输入路由、帧节奏
 internal/kugou/   MusicAPI 接口与领域模型、HTTP 客户端、签名、错误分类
 internal/player/  Playback 接口与实现：队列、解码、缓冲、状态、FFT
 internal/audio/   输出设备封装（oto / beep speaker）、重采样、音量
+internal/imagecache/ 封面异步下载、缩放、字节 LRU 与单飞合并（尚未接入 TUI）
 internal/config/  XDG 路径、设置、会话与 Token、日志脱敏
 internal/theme/   配色 token、深浅主题、封面主色明暗适配
 ```
@@ -80,11 +81,12 @@ internal/theme/   配色 token、深浅主题、封面主色明暗适配
 依赖方向（编译期事实）：
 
 - `cmd` → `tui, kugou, player, audio, config, theme`；具体实现的装配只发生在这里，其他包不 `new` 实现。
-- `tui` → `kugou`(接口)、`player`(接口)、`config`、`theme`；只持有 `MusicAPI`、`Playback`、`Store` 三个注入值，不 import `internal/audio`。
+- `tui` → `kugou`(接口)、`player`(接口)、`config`、`theme`；只持有 `MusicAPI`、`Playback`、`Store` 三个注入值，不 import `internal/audio`。封面接入后由 `tui` 在 `tea.Cmd` 里调用 `imagecache.Cache.Get`。
+- `imagecache` → 标准库、`golang.org/x/image`、`theme`（复用主色提取）；不 import Bubble Tea、`kugou` 或 `player`。
 - `player` → `kugou`(仅模型)、`audio`；`audio` → `oto`/`beep`，只暴露 `Sink`（打开、写帧、音量、`Flush`、关闭）。
 - `kugou` 不知道 UI 存在；错误必须能区分「未登录 / 无版权 / VIP / URL 过期 / 网络失败」。
 
-当前装配进度（`internal/kugou`、`cmd/kgo-tui`）：`kugou.Client` 已覆盖 `MusicAPI` 的登录、资料、推荐、搜索、取链、歌词；歌单与收藏端点由另一代理同期实现（`client_playlist.go`、`client_favorite.go`）。`cmd/kgo-tui/main.go` 尚未装配真实 `kugou.Client` 与 `player.Engine`，目前以 `player.NewFake()` 启动。
+当前装配进度（以 HEAD 为准）：`cmd/kgo-tui` 已解析 XDG 设置/主题/会话，构造 `kugou.Account`（`Client` + 0600 会话落盘）、设备身份、`player.Engine`（失败回退 `player.Fake`）与 `imagecache.Cache`，并通过 `WithAPI`/`WithSettingsStore` 注入 TUI；后台补 dfid 并刷新 token，退出统一 `Close`（取消刷新、关引擎、flush 设置、关日志）。`internal/tui` 已接线每日推荐、搜索、我的歌单、账号扫码、设置与播放栏；封面缓存虽已构造，TUI 尚未调用；歌词、队列页与沉浸页尚未接入。测试可继续用 `WithAPI` 注入假实现。
 
 ## 5. 接口草案
 
@@ -208,13 +210,14 @@ type Playback interface {
 
 ## 6. 关键数据流
 
-- **启动与恢复会话**：`cmd` 读 XDG 配置 → 加载设置与会话（没有会话就标记未登录，不阻塞）→ 构造 `kugou.Client`、`player.Engine`（`NewEngine` 无 Sink/设备失败时返回错误，由 `cmd` 回退 `player.Fake` 并在设置页提示）→ `tea.NewProgram` → 首个 `Cmd` 并行拉 `Profile` 与每日推荐。先渲染骨架，数据到了再填。
-- **扫码登录**：账号页发 `LoginQR` → 得到 `QRChallenge{Key,URL}` → TUI 用纯 Go QR 库把 URL 画成矩阵/`tea.Image` 并 `tea.Tick` 轮询 `LoginQRPoll` → 成功后写会话文件（0600）并让页面重取数据；过期或取消由用户按键触发，不自动重试。
+- **启动与恢复会话**：`cmd` 读 XDG 配置 → 加载设置并解析主题 → 构造会话/设备/数据层/播放层/封面缓存（`cmd/kgo-tui/assemble.go`）→ 注入 TUI → `tea.NewProgram`。没有会话或签名盐缺失时先渲染骨架，在线请求落到可读状态；`NewEngine` 无设备时回退 `player.Fake` 并记录警告；首个 `Cmd` 拉每日推荐，资料在账号页或登录成功后加载，数据到了再填。
+- **后台刷新与退出**：`startSessionRefresh` 在后台补设备 dfid，有会话时 `login_by_token` 刷新一次，不阻塞首帧；`q` 确认、`Ctrl+C`、`SIGTERM` 都走同一个 `app.Close()`，取消刷新、关闭引擎、flush 设置并关日志。
+- **扫码登录**：账号页发 `LoginQR` → 得到 `QRChallenge{Key,URL}` → 在 `tea.Cmd` 内用 `github.com/skip2/go-qrcode` 生成模块矩阵并画成半块字符（`internal/tui/qr.go`，当前未走 `tea.Image`/图片协议）→ `tea.Tick` 按 1.8s 轮询 `LoginQRPoll` → 成功后写会话文件（0600）并让资料、每日推荐、歌单重取；过期或取消由用户按键触发，不自动重试。
 - **搜索到播放**：输入提交 → 递增 `searchGen` → `Search` → 回包比对代次，过期丢弃 → 选中入队 → `SongURL(song, quality)` → `Playback.Load(ctx, src)` → `Play()`。取链失败（VIP/无版权/网络）只提示，不自动跳下一首；队列播放时提前取下一首地址，失败不影响当前曲目。
 - **流式缓冲到输出**：`Load` 起一条 HTTP Range 流 → 写环形缓冲 → 解码 goroutine 按帧解成 PCM → `audio.Sink` 重采样到设备采样率后交给 oto。`Position` 由已播放帧数推算，`Buffered` 由缓冲字节推算；`Seek` 重建连接或本地重定位，不牵动 UI 代次；若 Sink 实现 `audio.Flusher`，`Seek` 后调用 `Flush` 丢弃设备残留（`internal/player/engine.go:doSeek`）。
 - **流窗口与断供**：单条音频流的 HTTP Range 内存窗口上限 64MiB，每次读 32KiB，起步攒 128KiB 再解码；断供约 2s 判 `StatusStalled`，恢复后继续（`internal/player/stream.go` 常量、`engine.go:stall`）。
 - **定位**：FLAC 按帧精确 `Seek`；MP3 CBR 按字节比例定位、误差小于一帧，VBR 用 Xing 时长 + 字节比例估算，误差可能超过 50ms 测试阈值；缺时长信息时拒绝定位（`engine.go:seekMP3`）。
-- **歌词到当前行**：`Lyric` 解析成有序 `LyricLine`（KRC 解出 `Words`）→ 缓存 → 每帧用 `Position()` 二分定位当前行 → 当前行加粗、前后行降对比、翻译作副行；无歌词显示「暂无歌词」并给出下一步操作。
+- **歌词到当前行**：`kugou.Lyric` 已能把 KRC/LRC 解析成有序 `LyricLine`（KRC 解出 `Words`）；目标是缓存后每帧用 `Position()` 二分定位当前行、当前行加粗、前后行降对比、翻译作副行。当前 TUI 尚未接入歌词展示：右侧栏和沉浸页都是占位文案，无歌词时显示「暂无歌词」的最终文案也待接线。
 - **频谱**：解码侧每写出 N 帧就复制一段 PCM 到 `tap`（非阻塞，满了丢旧样本）→ FFT goroutine 每约 33ms 取一窗做窗函数与变换 → 归并成固定 64 根柱、快速上升/慢速衰减 → 写原子快照。参数：tap 4096 样本、1024 点 FFT、64 柱、33ms 刷新（`internal/player/spectrum.go`）。**View 里不做 FFT。**
 
 ## 7. 异步与状态
@@ -233,11 +236,22 @@ type Playback interface {
 
 | 缓存 | 键 | 策略 |
 | --- | --- | --- |
-| 封面 `image.Image`（已缩放） | 封面 URL 归一化后的哈希 | 内存 LRU，按总字节设上限（32–64MB，待实测），不按条数 |
-| 歌词 | `hash + album_audio_id` | 内存 LRU + 磁盘缓存，不过期 |
-| 列表（推荐/歌单/FM） | 接口 + 用户 + 分页 | 内存 TTL 数分钟；手动刷新绕过 |
+| 封面 `image.Image`（已缩放） | 封面 URL 的 SHA-256 + 目标像素尺寸 `(w,h)` | 内存字节 LRU，默认 48MiB，可配 32–64MiB；按总字节淘汰，不按条数 |
+| 歌词 | `hash + album_audio_id` | 目标为内存 LRU + 磁盘缓存，不过期；当前只有解析层，缓存与 TUI 展示未接入 |
+| 列表（推荐/歌单/FM） | 接口 + 用户 + 分页 | 目标为内存 TTL 数分钟；手动刷新绕过；当前未实现 |
 | 播放 URL | 当前播放会话 | **不缓存**；只在当前曲目持有，切歌/失败重新取链，不落盘 |
-| 音频数据 | `hash` + 音质 | 可选磁盘分片/整文件缓存，仅已完成曲目，LRU 淘汰 |
+| 音频数据 | `hash` + 音质 | 可选磁盘分片/整文件缓存，仅已完成曲目，LRU 淘汰；当前未实现 |
+
+封面缓存（`internal/imagecache/cache.go`）的具体约束：
+
+- **键**=`sha256(URL)` + `w`×`h`；缓存里不保留带鉴权参数的完整 URL。同一 URL 可按不同目标尺寸各存一份缩放结果。
+- **单飞**：按 URL 合并并发请求，同一 URL 同时只发一次下载；不同尺寸共享原图，各自缩放后入缓存。无等待者时取消共享请求。
+- **下载**：默认 `http.Client` 超时 15s；单张上限 16MiB（`DefaultMaxDownloadBytes`）；信号量限制并发，默认 4、最大 16（`DefaultConcurrency`）。
+- **格式**：PNG/JPEG/GIF/WebP；WebP 由 `golang.org/x/image/webp` 注册解码器。缩放用 Catmull-Rom，输出 RGBA。
+- **主色**：`Cache.Dominant`/`Cache.Accent` 复用 `internal/theme` 的取色与明暗适配，避免二次解码。
+- **错误**：`ErrInvalidRequest`、`ErrFetch`、`ErrHTTPStatus`、`ErrNotImage`、`ErrTooLarge`、`ErrDecode`，调用方用 `errors.Is` 分类后转成状态栏文案。
+- **状态**：`Stats()` 暴露条目数、字节数、上限、命中/未命中/淘汰次数与在途下载数，供状态栏与基准使用。
+- 当前 TUI 尚未调用该缓存；右栏封面仍是 `♪ 封面` 占位。
 
 原则：URL 带时效与鉴权参数，长缓存必然过期并留下会话痕迹；值得缓存的是字节与解析后的结构，不是带 token 的地址。
 
@@ -265,6 +279,7 @@ type Playback interface {
 | 空闲 tick | 停止 | 无播放、无加载、无倒计时就不发 `tea.Tick` |
 | 封面解码 | 每张一次 | 按目标格尺寸缩小后缓存，View 只取引用 |
 | 频谱 | ≤30fps | 与帧循环解耦，慢帧不积压 |
+| 封面缓存命中 | ~0.32µs/op | `BenchmarkCacheHit`：176 B/op、2 allocs/op（i5-1240P，Go 1.27.4；48×48 命中，不含网络与解码） |
 | 启动到首帧、稳态 RSS、二进制体积 | 待实测 | 不编数字；目标是网络与声卡不阻塞首帧，缓存上限与解码库决定资源占用 |
 
 ## 11. 测试策略
@@ -296,3 +311,9 @@ type Playback interface {
 - **短信登录**：phase 2；v1 只做扫码。
 - **歌单写操作**：v1 做加歌/删歌/收藏；新建/删除歌单属 phase 2（云歌单 AES/RSA）。
 - **VIP 曲目**：无权限时隐藏、置灰还是允许试听；需要上游明确错误码。
+- **「我喜欢」定位**：上游没有独立 like 端点，`listid` 也不保证固定；当前按歌单名「我喜欢 / 默认收藏 / 红心」评分定位，需登录态实测确认名称与 `listid` 是否稳定。
+- **歌单响应形状**：`/v7/get_all_list`、`/v4/get_list_all_file_v3` 的 `data.info/lists/list/songs` 字段形状来自当前样例；分页 `total/count` 缺失时按整页判定，需真实账号验证。
+- **二维码 TTL**：服务端未在 key 响应返回过期时间，当前本地按 2 分钟展示；真实有效期与轮询到过期的行为待登录态实测。
+- **取链 `ExpiresAt`**：由 URL 的 `ct` 签名时间戳 + 推断 1 小时得出，真实过期时长与 401/403 表现待实测。
+- **真实声卡**：oto/ALSA 与 PipeWire-Pulse 下的首播、暂停、Seek、音量与设备热插拔未在真机验收。
+- **VBR Seek 误差**：MP3 VBR 用 Xing 时长 + 字节比例估算，实际误差是否超过 50ms、是否应退回重建连接待实测。
