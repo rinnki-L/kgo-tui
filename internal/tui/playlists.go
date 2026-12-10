@@ -20,6 +20,19 @@ type playlistDetail struct {
 	loadingMore bool
 	err         error
 	gen         uint64
+
+	// 曲目排序：list_ver 与完整顺序在打开详情时单独读取；提交整表时带最新版本。
+	sortVer         int64
+	sortOrder       []kugou.SongOrder
+	sortReady       bool
+	sortLoading     bool
+	sortSubmitting  bool
+	sortErr         error
+	sortGen         uint64
+	sortBackup      []kugou.Song
+	sortBackupOrder []kugou.SongOrder
+	sortBackupVer   int64
+	sortBackupSel   int
 }
 
 // playlistDetailsAPI 是客户端额外导出的歌单详情刷新方法。MusicAPI 没有它，
@@ -236,13 +249,15 @@ func (m *Model) openPlaylist(pl kugou.Playlist) tea.Cmd {
 		gen:      gen,
 	}
 	m.status = "正在打开歌单「" + pl.Name + "」…"
+	sortCmd := m.beginSortState()
 	return tea.Batch(
 		playlistSongsCmd(m.api, pl, 1, gen),
 		playlistMetaCmd(m.api, pl, gen),
+		sortCmd,
 	)
 }
 
-// reloadDetail 重新拉取详情第一页（r 重试）。
+// reloadDetail 重新拉取详情第一页（r 重试），同时重新读取排序状态与 list_ver。
 func (m *Model) reloadDetail() tea.Cmd {
 	if !m.inPlaylistDetail() {
 		return nil
@@ -252,7 +267,8 @@ func (m *Model) reloadDetail() tea.Cmd {
 	m.detailState.loading = true
 	m.detailState.loadingMore = false
 	m.detailState.err = nil
-	return playlistSongsCmd(m.api, m.detailState.playlist, 1, gen)
+	sortCmd := m.beginSortState()
+	return tea.Batch(playlistSongsCmd(m.api, m.detailState.playlist, 1, gen), sortCmd)
 }
 
 // maybeLoadMore 在选中项到达底部且还有下一页时发请求；探索根栏目与二级页
@@ -319,8 +335,11 @@ func (m *Model) onPlaylistSongsMsg(msg playlistSongsMsg) tea.Cmd {
 		d.hasMore = msg.hasMore
 		m.seedLiked(msg.songs)
 		m.setContentState(contentState{})
-		m.status = fmt.Sprintf("「%s」· 共 %d 首 · Enter 播放 · x 删除 · c 收藏 · f 加入其他歌单",
-			d.playlist.Name, len(d.songs))
+		status := fmt.Sprintf("「%s」· 共 %d 首", d.playlist.Name, len(d.songs))
+		if notice := m.playlistSortOpenNotice(); notice != "" {
+			status += " · " + notice
+		}
+		m.status = status + " · Enter 播放 · x 删除 · c 收藏 · f 加入其他歌单"
 		m.clampContent(m.contentInnerHeight())
 		return nil
 	}

@@ -36,6 +36,13 @@ type waveAPI struct {
 	collectCalls []string // 收藏目标名称
 	renameCalls  []string // 重命名后名称
 	urlQualities []kugou.Quality
+
+	// 曲目排序：list_ver、失败注入与整表提交记录。
+	sortVer        int64
+	sortErr        error
+	sortSubmitErr  error
+	sortStateCalls int
+	sortCalls      []playlistSortCall
 }
 
 var (
@@ -47,6 +54,7 @@ var (
 	_ playlistCollector   = (*waveAPI)(nil)
 	_ playlistUncollector = (*waveAPI)(nil)
 	_ playlistRenamer     = (*waveAPI)(nil)
+	_ playlistSorter      = (*waveAPI)(nil)
 )
 
 func newWaveAPI(nPlaylists, nSongs int) *waveAPI {
@@ -54,6 +62,7 @@ func newWaveAPI(nPlaylists, nSongs int) *waveAPI {
 		loggedIn: true,
 		songs:    map[string][]kugou.Song{},
 		pageSize: 2,
+		sortVer:  100,
 		qrStates: []kugou.LoginState{{Status: kugou.LoginWaiting}},
 	}
 	for i := 0; i < nPlaylists; i++ {

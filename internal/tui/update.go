@@ -171,6 +171,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case removeSongMsg:
 		return m, m.onRemoveSongMsg(msg)
 
+	case playlistSortStateMsg:
+		m.onPlaylistSortStateMsg(msg)
+		return m, nil
+
+	case playlistSortMsg:
+		m.onPlaylistSortMsg(msg)
+		return m, nil
+
 	case playlistCreateMsg:
 		m.onCreatePlaylistMsg(msg)
 		return m, nil
@@ -352,6 +360,17 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else if k == "d" || k == "delete" {
 			m.requestDeletePlaylist()
 			return m, nil
+		}
+	}
+
+	// 歌单详情排序：K/J 是内容区的大写快捷键，必须在全局 k/j 上下移动之前截获。
+	// 只有内容区聚焦时生效；模态栈已在上面分流，输入框也不会走到这里。
+	if m.inPlaylistDetail() && m.focus == FocusContent {
+		switch k {
+		case "K":
+			return m, m.moveSelectedSong(-1)
+		case "J":
+			return m, m.moveSelectedSong(1)
 		}
 	}
 
