@@ -156,4 +156,44 @@ func TestEqualizerOldConfigCompatible(t *testing.T) {
 	if s.Quality != "flac" || !s.Shuffle || s.Theme != "dark" || s.HTTPConcurrency != 8 {
 		t.Fatalf("旧配置其它字段读取错误: %+v", s)
 	}
+	if !s.Gapless {
+		t.Fatal("旧配置缺少 gapless 时应默认开启")
+	}
+}
+
+func TestSettingsGaplessDefaultAndRoundTrip(t *testing.T) {
+	if !DefaultSettings().Gapless {
+		t.Fatal("默认 gapless 应为开启")
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"quality":"320"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if !loaded.Gapless {
+		t.Fatal("缺省 gapless 字段应视为开启")
+	}
+
+	// 显式关闭要能往返，并且写进 JSON。
+	loaded.Gapless = false
+	if err := SaveSettings(path, loaded); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"gapless": false`) {
+		t.Fatalf("JSON 应包含显式 gapless=false: %s", data)
+	}
+	again, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if again.Gapless {
+		t.Fatal("显式关闭的 gapless 往返后不应被改成开启")
+	}
 }

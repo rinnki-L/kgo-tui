@@ -20,6 +20,7 @@ type Settings struct {
 	ImageProtocol   string    `json:"image_protocol"`      // "auto" / "kitty" / "iterm2" / "sixel" / "half" / "off"
 	HTTPConcurrency int       `json:"http_concurrency"`    // HTTP 并发上限
 	Equalizer       []float64 `json:"equalizer,omitempty"` // 10 段均衡器增益（dB），空切片=全平
+	Gapless         bool      `json:"gapless"`             // 无缝衔接；旧配置缺省时视为开启
 }
 
 // DefaultSettings 返回所有默认值。
@@ -32,7 +33,20 @@ func DefaultSettings() Settings {
 		ImageProtocol:   "auto",
 		HTTPConcurrency: 4,
 		Equalizer:       []float64{}, // 空切片=全平
+		Gapless:         true,
 	}
+}
+
+// UnmarshalJSON 让旧配置缺少 gapless 字段时默认开启，同时保留显式 false。
+func (s *Settings) UnmarshalJSON(data []byte) error {
+	type plain Settings
+	tmp := plain(*s)
+	tmp.Gapless = true
+	if err := json.Unmarshal(data, &tmp); err != nil {
+		return err
+	}
+	*s = Settings(tmp)
+	return nil
 }
 
 // Normalize 把空值或非法值收敛到默认值，避免调用方各自兜底。
