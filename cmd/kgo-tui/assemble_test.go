@@ -219,20 +219,25 @@ func TestCloseIsIdempotentAndOrdered(t *testing.T) {
 		return nil
 	}
 	pb := &stubPlayback{}
+	desktopStops := 0
 	app := &app{
 		Paths:    paths,
 		Playback: pb,
 		Store:    store,
 		Logger:   lg,
+		Desktop:  &desktopRuntime{stop: func() { desktopStops++ }, log: lg},
 		trace:    func(step string) { steps = append(steps, step) },
 	}
 
 	app.Close()
 	app.Close()
 
-	want := []string{"cancel-refresh", "close-playback", "flush-settings", "close-logger"}
+	want := []string{"cancel-refresh", "close-desktop", "close-playback", "flush-settings", "close-logger"}
 	if fmt.Sprint(steps) != fmt.Sprint(want) {
 		t.Fatalf("清理顺序 = %v, want %v", steps, want)
+	}
+	if desktopStops != 1 {
+		t.Fatalf("桌面集成 stop 调用 %d 次，应幂等 1 次", desktopStops)
 	}
 	if pb.closes != 1 {
 		t.Fatalf("Playback.Close 调用 %d 次，应幂等 1 次", pb.closes)

@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rinnki-L/kgo-tui/internal/desktop"
@@ -37,6 +38,10 @@ type desktopRuntime struct {
 
 	mu     sync.Mutex
 	warned map[desktop.RequestKind]bool
+
+	// cmd 侧显式 seek 的序号与目标位置；TUI 接线后由 TUI 自己的 SeekSeq 取代。
+	seekSeq atomic.Uint64
+	seekPos atomic.Int64
 
 	closeOnce sync.Once
 }
@@ -72,8 +77,9 @@ func startDesktop(a *app) *desktopRuntime {
 		stop:   cancel,
 		warned: make(map[desktop.RequestKind]bool),
 	}
-	rt.wg.Add(1)
+	rt.wg.Add(2)
 	go rt.bridge()
+	go rt.follow()
 	return rt
 }
 
@@ -83,6 +89,67 @@ func (rt *desktopRuntime) Publish(snap desktop.Snapshot) {
 		return
 	}
 	rt.svc.Publish(snap)
+}
+
+// follow 每 500ms 把 Playback 状态发布给 MPRIS。它只填播放器能提供的字段
+// （状态/位置/时长/音量）；标题、歌手等元数据要等 TUI 的 DesktopPort 接线后
+// 由 TUI 调用 Publish 补充。曲目未知时用空 ID，mpris:trackid 会落到 unknown。
+func (rt *desktopRuntime) follow() {
+	defer rt.wg.Done()
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-rt.ctx.Done():
+			return
+		case <-ticker.C:
+			rt.publishPlayback()
+		}
+	}
+}
+
+// publishPlayback 读取一份 Playback 快照并发布；纯内存，不阻塞 UI。
+func (rt *desktopRuntime) publishPlayback() {
+	if rt == nil || rt.svc == nil || rt.app == nil || rt.app.Playback == nil {
+		return
+	}
+	st := rt.app.Playback.State()
+	hasTrack := st.Duration > 0 || st.Status != player.StatusIdle
+	snap := desktop.Snapshot{
+		HasTrack: hasTrack,
+		Track: desktop.Track{
+			Duration: st.Duration,
+		},
+		State:    desktopState(st.Status),
+		Position: st.Position,
+		Volume:   st.Volume,
+		CanSeek:  st.Duration > 0,
+		SeekSeq:  rt.seekSeq.Load(),
+	}
+	if hasTrack {
+		pos := time.Duration(rt.seekPos.Load())
+		if rt.seekSeq.Load() > 0 {
+			snap.Position = pos
+		}
+	}
+	rt.svc.Publish(snap)
+}
+
+func desktopState(s player.Status) desktop.State {
+	switch s {
+	case player.StatusLoading:
+		return desktop.StateLoading
+	case player.StatusPlaying:
+		return desktop.StatePlaying
+	case player.StatusPaused:
+		return desktop.StatePaused
+	case player.StatusStalled:
+		return desktop.StateStalled
+	case player.StatusError:
+		return desktop.StateError
+	default:
+		return desktop.StateIdle
+	}
 }
 
 func (rt *desktopRuntime) bridge() {
@@ -121,17 +188,30 @@ func (rt *desktopRuntime) handle(req desktop.Request) {
 		// Playback 没有 Stop；按 docs/desktop-integration.md §3.2 用「暂停 + 回曲首」近似。
 		_ = pb.Pause()
 		_ = pb.Seek(0)
+		rt.markSeek(0)
 	case desktop.Seek:
 		st := pb.State()
-		_ = pb.Seek(clampPosition(st.Position+req.Offset, st.Duration))
+		target := clampPosition(st.Position+req.Offset, st.Duration)
+		_ = pb.Seek(target)
+		rt.markSeek(target)
 	case desktop.SetPosition:
 		st := pb.State()
-		_ = pb.Seek(clampPosition(req.Position, st.Duration))
+		target := clampPosition(req.Position, st.Duration)
+		_ = pb.Seek(target)
+		rt.markSeek(target)
 	case desktop.SetVolume:
 		rt.setVolume(req.Volume)
 	case desktop.Next, desktop.Prev, desktop.SetShuffle, desktop.Quit:
 		rt.warnUnhandled(req.Kind)
+		return
 	}
+	rt.publishPlayback()
+}
+
+// markSeek 记录显式 seek，供 desktop 发 Seeked(position)。
+func (rt *desktopRuntime) markSeek(target time.Duration) {
+	rt.seekPos.Store(int64(target))
+	rt.seekSeq.Add(1)
 }
 
 func clampPosition(pos, duration time.Duration) time.Duration {
