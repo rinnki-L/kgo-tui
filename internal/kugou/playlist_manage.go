@@ -40,7 +40,12 @@ type PlaylistTarget struct {
 var ErrPlaylistWriteUnconfirmed = errors.New("kugou: 歌单写操作结果无法确认")
 
 // CreatePlaylist 新建自建歌单（/cloudlist.service/v5/add_list，type=0）。
-// 该端点使用普通 android 签名，不走云歌单加密；返回 data.listid（待固化）。
+// 该端点使用普通 android 签名，不走云歌单加密。
+//
+// 实测（2026-12，概念版 lite）响应外层 status=1/error_code=0，新歌单 id 不在
+// data.listid，而在 data.info.listid（数字）；data.info 同时带
+// global_collection_id/list_create_gid/name 等歌单字段，data 顶层只有
+// list_count/total_ver 等列表级字段。addListID 按 data.info → data 兜底读取。
 func (c *Client) CreatePlaylist(ctx context.Context, name string) (Playlist, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -317,13 +322,28 @@ func (c *Client) cloudCall(ctx context.Context, path string, plain []byte, userI
 	return out, nil
 }
 
-// decryptPlaylistAESResponse 解密 playlistAesEncrypt 路径的响应（base64 密文）。
+// decryptPlaylistAESResponse 解密 playlistAesEncrypt 路径（/v2/delete_list）的响应。
+//
+// 实测（2026-12，概念版 lite）：成功和失败响应都是 HTTP 200、
+// Content-Type: application/octet-stream 的**原始 AES-CBC 密文**（不是 base64，
+// 也不是 JSON；首字节通常不是 '{'，长度是 16 的整数倍），用请求里的同一 6 字符
+// aes key 解密后才是普通外壳。成功时 status=1/error_code=0，data.info 是
+// 被删歌单对象数组（含 listid），外带 list_count/total_ver；业务失败则是
+// status/error_code/msg 外壳。
+// 因此顺序为：已是 JSON 直接用；否则先按 base64 解（兼容上游部分路径），
+// 再按原始密文解；都失败才归为“无法确认”。
 func decryptPlaylistAESResponse(resp *Response, aesKey, action string) error {
 	plain := bytes.TrimSpace(resp.Body)
 	if len(plain) > 0 && plain[0] != '{' && plain[0] != '[' {
-		raw, err := base64.StdEncoding.DecodeString(string(plain))
-		if err == nil {
+		decoded := false
+		if raw, err := base64.StdEncoding.DecodeString(string(plain)); err == nil {
 			if dec, derr := playlistAESDecrypt(raw, aesKey); derr == nil {
+				plain = dec
+				decoded = true
+			}
+		}
+		if !decoded {
+			if dec, derr := playlistAESDecrypt(plain, aesKey); derr == nil {
 				plain = dec
 			}
 		}
@@ -335,8 +355,9 @@ func decryptPlaylistAESResponse(resp *Response, aesKey, action string) error {
 	return playlistWriteConfirmed(&Response{StatusCode: resp.StatusCode, Body: plain, Envelope: env}, action)
 }
 
-// addListID 从 add_list 响应读取 data.listid。返回缺失时按“无法确认”处理：
-// 歌单可能已创建，但 UI 没有 id 可用，不能假装成功。
+// addListID 从 add_list 响应读取新歌单 id。实测 id 在 data.info.listid；
+// 旧样例/其他路径可能在 data.listid，按 info → 顶层顺序兜底。返回缺失时按
+// “无法确认”处理：歌单可能已创建，但 UI 没有 id 可用，不能假装成功。
 func addListID(resp *Response) (string, error) {
 	if resp == nil || !resp.Envelope.HasData {
 		return "", fmt.Errorf("新建歌单失败：未返回 listid，无法确认新歌单: %w", ErrPlaylistWriteUnconfirmed)
@@ -351,15 +372,43 @@ func addListID(resp *Response) (string, error) {
 	var data struct {
 		ListID    json.RawMessage `json:"listid"`
 		ListIDAlt json.RawMessage `json:"list_id"`
+		Info      json.RawMessage `json:"info"`
 	}
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return "", fmt.Errorf("解析新建歌单返回的 listid，无法确认新歌单: %w: %w", ErrPlaylistWriteUnconfirmed, err)
 	}
-	listID := strings.TrimSpace(cloudFirst(cloudString(data.ListID), cloudString(data.ListIDAlt)))
+	listID := strings.TrimSpace(cloudFirst(
+		playlistIDField(data.ListID),
+		playlistIDField(data.ListIDAlt),
+		playlistIDFromObject(data.Info),
+	))
 	if listID == "" {
 		return "", fmt.Errorf("新建歌单失败：响应没有 listid，无法确认新歌单: %w", ErrPlaylistWriteUnconfirmed)
 	}
 	return listID, nil
+}
+
+// playlistIDFromObject 从 data.info 这类对象里读 listid/list_id；空对象返回空串。
+func playlistIDFromObject(raw json.RawMessage) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return ""
+	}
+	var obj struct {
+		ListID    json.RawMessage `json:"listid"`
+		ListIDAlt json.RawMessage `json:"list_id"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cloudFirst(playlistIDField(obj.ListID), playlistIDField(obj.ListIDAlt)))
+}
+
+func playlistIDField(raw json.RawMessage) string {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return ""
+	}
+	return cloudString(raw)
 }
 
 // playlistWriteConfirmed 与 client_playlist.go 的 cloudWriteConfirmed 语义一致，

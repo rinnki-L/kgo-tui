@@ -230,7 +230,8 @@ func TestDeletePlaylistEncryptsRSAAndAES(t *testing.T) {
 		gotListID = body["listid"].(float64)
 		gotType = body["type"].(float64)
 
-		_, _ = w.Write(playlistEncryptResponse(t, playlistFixture(t, "playlist_delete_ok.json"), aesKey, true))
+		// 实测删除响应是原始 AES-CBC 密文（application/octet-stream），不是 base64。
+		_, _ = w.Write(playlistEncryptResponse(t, playlistFixture(t, "playlist_delete_ok.json"), aesKey, false))
 	}))
 	defer server.Close()
 
@@ -263,7 +264,7 @@ func TestUncollectPlaylistUsesType1(t *testing.T) {
 			t.Fatalf("解析请求体: %v", err)
 		}
 		gotType = body["type"].(float64)
-		_, _ = w.Write(playlistEncryptResponse(t, playlistFixture(t, "playlist_delete_ok.json"), aesKey, true))
+		_, _ = w.Write(playlistEncryptResponse(t, playlistFixture(t, "playlist_delete_ok.json"), aesKey, false))
 	}))
 	defer server.Close()
 
@@ -273,6 +274,92 @@ func TestUncollectPlaylistUsesType1(t *testing.T) {
 	}
 	if gotType != 1 {
 		t.Errorf("取消收藏 type = %v，期望 1", gotType)
+	}
+}
+
+func TestDeletePlaylistDecryptsRawBizError(t *testing.T) {
+	key, publicPEM := playlistRSAKey(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		aesKey := playlistAESFromPortrait(t, key, r.URL.Query().Get("p"))
+		_, _ = w.Write(playlistEncryptResponse(t, playlistFixture(t, "playlist_cloud_biz_error.json"), aesKey, false))
+	}))
+	defer server.Close()
+
+	c := playlistManageClient(t, server.URL, publicPEM)
+	err := c.DeletePlaylist(context.Background(), Playlist{ListID: "9001", Own: true})
+	if err == nil || !strings.Contains(err.Error(), "签名或接口校验失败") {
+		t.Fatalf("错误 = %v，期望解密后的业务错误分类", err)
+	}
+	if errors.Is(err, ErrPlaylistWriteUnconfirmed) {
+		t.Errorf("解密成功后的业务失败不应归为无法确认: %v", err)
+	}
+}
+
+// TestDeletePlaylistGarbageResponseIsUnconfirmed 保住“确实无法确认”的哨兵：
+// 非 JSON、非 base64、也无法按 AES 解出的响应不能当成业务失败或成功。
+func TestDeletePlaylistGarbageResponseIsUnconfirmed(t *testing.T) {
+	key, publicPEM := playlistRSAKey(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = playlistAESFromPortrait(t, key, r.URL.Query().Get("p"))
+		_, _ = w.Write([]byte("not-json-not-aes"))
+	}))
+	defer server.Close()
+
+	c := playlistManageClient(t, server.URL, publicPEM)
+	err := c.DeletePlaylist(context.Background(), Playlist{ListID: "9001", Own: true})
+	if !errors.Is(err, ErrPlaylistWriteUnconfirmed) {
+		t.Fatalf("错误 = %v，期望 ErrPlaylistWriteUnconfirmed", err)
+	}
+}
+
+// TestAddListIDResponseShapes 覆盖实测的 data.info.listid 与旧样例的 data.listid。
+func TestAddListIDResponseShapes(t *testing.T) {
+	cases := map[string]struct {
+		body string
+		want string
+		err  bool
+	}{
+		"实测 data.info.listid": {
+			body: `{"status":1,"error_code":0,"data":{"info":{"listid":777001},"list_count":2}}`,
+			want: "777001",
+		},
+		"data.listid 兜底": {
+			body: `{"status":1,"error_code":0,"data":{"listid":"777002"}}`,
+			want: "777002",
+		},
+		"info 里用 list_id 别名": {
+			body: `{"status":1,"error_code":0,"data":{"info":{"list_id":777003}}}`,
+			want: "777003",
+		},
+		"info 缺少 id": {
+			body: `{"status":1,"error_code":0,"data":{"info":{"name":"x"}}}`,
+			err:  true,
+		},
+		"没有 data": {
+			body: `{"status":1,"error_code":0}`,
+			err:  true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			env, err := ParseEnvelope([]byte(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := addListID(&Response{Envelope: env, Body: []byte(tc.body)})
+			if tc.err {
+				if !errors.Is(err, ErrPlaylistWriteUnconfirmed) {
+					t.Fatalf("错误 = %v，期望 ErrPlaylistWriteUnconfirmed", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("listid = %q，期望 %q", got, tc.want)
+			}
+		})
 	}
 }
 
