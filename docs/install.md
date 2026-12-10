@@ -58,7 +58,7 @@ AUR 提交前必须自行完成：许可证核对（仓库根 `LICENSE` 为 MIT�
 
 - Debian/Ubuntu：运行时依赖 `libasound2`；PulseAudio/PipeWire 环境加 `libpulse0`。包内只放二进制、LICENSE 与文档，`Description` 注明非官方客户端。
 - Fedora：`alsa-lib`，可选 `pulseaudio-libs`。
-- 通用 tarball：优先提供 `linux-amd64` / `linux-arm64`，静态 Go 二进制可直接运行，但目标机仍需音频库；无音频库时程序会回退静默播放并提示，不应把它伪装成“完整可用”。
+- 通用 tarball：优先提供 `linux-amd64` / `linux-arm64`。`CGO_ENABLED=0` 构建的产物是单文件、无外部进程依赖，但并非静态链接：它动态链接 glibc，并在运行期通过 `purego` 动态加载系统音频库（ALSA/Pulse）；目标机仍需这些音频库，无音频库时程序会回退静默播放并提示，不应把它伪装成“完整可用”。需要更小体积可用 `strip` 或 `-ldflags "-s -w"`（PKGBUILD 已用）。
 
 ## 5. 发布检查清单
 
