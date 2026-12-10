@@ -145,23 +145,24 @@ kgo-tui 持久化：GUID/DEV/MAC/WEBGL/dfid 写入 `~/.config/kgo-tui/device.jso
 | 推荐·FM 歌单 | POST | `gateway/v1/app_song_list_offset`（`fm.service.kugou.com`） | `data[{fmid,fmtype,offset,size}]`、`get_tracker=1` | 免登录 | `data`（歌曲列表） | 需 fmid；`fm/class` 取分类 |
 | 推荐·FM 推荐池 | POST | `gateway/v1/rcmd_list`（`fm.service.kugou.com`） | `appid/clientver/mid/key`、`rcmdsongcount=1` | 免登录 | `data` | 备用入口 |
 | 探索·首页刷歌 | POST | `papi.kugou.com/homediscoverrec/v1/client/home_discover_rec` | body `support=only_song`、`pagesize`、`today_play_num`、`recall_type`；query `module_key,module_id=1,platform=android,clientver=20809` | 免登录 | `data.items[]`（`item_id/item_type/song_info/extra`） | clientver 低于约 20489 会返回空列表 |
-| 探索·发现卡片 | POST | `gateway/card/v1/pxy/youth_recommend`（历史 `/listen`） | body `{requests:[...]}`；query `appid=3116,clientver=11621,dfid,mid,token,userid,signature` | 部分卡片需登录 | `data.responses[].body`（JSON 字符串）、`data.card_rank` | 每轮最多 3 张；概念版固定身份与盐 |
+| 探索·发现卡片 | POST | `gateway/card/v1/pxy/youth_recommend`（历史 `/listen`） | body `{requests:[...]}`；query `appid=3116,clientver=11621,dfid,mid,token,userid,signature` | 部分卡片需登录 | `data.responses[].body`（JSON 字符串）、`data.card_rank` | 每轮最多 3 张；概念版固定身份与盐。实网 13 张卡：3107（AI 免费听）歌曲在 `data.list`（与 `song_list` 同结构，需回落）；3104 子接口 `status=200` 且 `data.list` 是**频道**（非歌曲，当前按空卡片处理，是否展示待确认） |
 | 搜索·歌曲 | GET | `gateway/v2/search/song`（`complexsearch.kugou.com`） | `keyword`、`page`、`pagesize=30`、`platform=AndroidFilter`、`iscorrection=1`、`clientver=201` | 免登录 | `data.lists[].FileHash/SongName/SingerName/AlbumID/MixSongID/Privilege/PayType/trans_param`、`data.total` | 响应字段为大写；`tag=em` 返回高亮；`total` 缺失时按本页是否满页推断 `hasMore`；`MixSongID` 同时作为取链 `album_audio_id` 与 `MixID`（`internal/kugou/client_content.go:Search`） |
 | 搜索·专辑 | GET | `gateway/v1/search/album`（`complexsearch.kugou.com`） | `keyword`、`page`、`pagesize=20`、`category=1`、`sorttype`、`clientver=201` | 免登录 | `data.lists[].albumid/albumname/singer/singerid/songcount` | sorttype 1=最新 |
 | 搜索·歌手 | GET | `gateway/v1/search/author`（`complexsearch.kugou.com`） | `keyword`、`page`、`pagesize=30`、`albumhide=0`、`nocollect=0` | 免登录 | `data.lists[].AuthorId/AuthorName/Avatar/FansNum` | 该分支不强制 clientver=201 |
 | 搜索·歌单 | GET | `gateway/v1/search/special`（`complexsearch.kugou.com`） | 同上（`type=special`） | 免登录 | `data.lists[].specialid/gid/specialname/collect_count` | `global_collection_id` 需另行构造/从推荐列表取 |
 | 搜索·建议 | GET | `gateway/v2/getSearchTip`（`searchtip.kugou.com`） | `keywords`、`MusicTipCount=10`、`AlbumTipCount`、`CorrectTipCount`、`MVTipCount`、`radiotip=1` | 免登录 | `data[].RecordDatas[].HintInfo` | 搜索框防抖后调用 |
 | 搜索·热搜 | GET | `gateway/api/v3/search/hot_tab`（`msearch.kugou.com`） | `navid=1`、`plat=2` | 免登录 | `data.list[].name/keywords` | 空搜索页展示 |
+| 搜索·综合 | GET | `gateway/v6/search/complex`（`complexsearch.kugou.com`） | `platform=AndroidFilter`、`keyword`、`page`、`pagesize=30`、`cursor=0` | 免登录 | `data.lists[].type/total/lists[]` | **实网已验证**：`status=1` 正常返回 12 个分区（song/mv/collect/program/album/author 有数据；othersearch/similar/applet/musicphoto/ksong/talent 本批为空），**不是 `20006` 签名失败**。分区类型原样保留，未知类型不丢弃。是否默认启用由 UI 决定，协议层可用 |
 | 歌词·搜索 | GET | `lyrics.kugou.com/v1/search` | `hash` 或 `keywords`、`album_audio_id`、`duration`、`man=no` | 免登录 | 顶层 `candidates[].id/accesskey/krctype/transuid` | 无 `data` 包裹；`clearDefaultParams` |
 | 歌词·下载 | GET | `lyrics.kugou.com/download` | `ver=1`、`client=android`、`id`、`accesskey`、`fmt=krc/lrc`、`charset=utf8` | 免登录 | `content`（base64）、`contenttype`、`fmt` | `contenttype=0` 为 KRC；解码见 §7 |
-| 播放·取地址 | GET | `gateway/v5/url`（`trackercdn.kugou.com`） | `hash`、`album_id`、`album_audio_id`、`quality`、`free_part`、`IsFreePart=0`、`pid=411`、`page_id=967177915`、`ppage_id`、`clientver=11430`、`version=11430`、`cmd=26` | 需 dfid；VIP 音质需登录 | `url[]`、`backupUrl`、`fileSize`、`extName`、`timeLength`、`bitRate`、`fileHead`、`priv_status`、`hash_offset.end_byte` | `encryptKey` 生成 `key`；`free_part` 时按 `hash_offset.end_byte` 收窄 `Size`；`ExpiresAt` 由 URL 的 `ct` + 1h 推断（时长待实测）；不缓存 URL |
-| 播放·新版取地址 | POST | `gateway/v6/priv_url`（`tracker.kugou.com`） | `resource{album_audio_id,hash}`、`qualities[]`、`tracker_param.key/viptoken`、`vip` | 登录 + VIP | `data[]`（每个音质一项） | 上游警告：音频有加密，暂不可解 |
+| 播放·取地址 | GET | `gateway/v5/url`（`trackercdn.kugou.com`） | `hash`、`album_id`、`album_audio_id`、`quality`、`free_part`、`IsFreePart=0`、`pid=411`、`page_id=967177915`、`ppage_id`、`clientver=11430`、`version=11430`、`cmd=26` | 需 dfid；VIP 音质需登录 | `url[]`、`backupUrl`、`fileSize`、`extName`、`timeLength`、`bitRate`、`fileHead`、`priv_status`、`hash_offset.end_byte` | `encryptKey` 生成 `key`；`free_part` 时按 `hash_offset.end_byte` 收窄 `Size`；`ExpiresAt` 由 URL 的 `ct` + 1h 推断（时长待实测）；不缓存 URL；**Hi-Res 明文链路可用**：`quality=high` 对带 `hash_high` 的曲目实测返回 flac（65MB，HTTP 可达），无该档时服务端拒绝降级回 mp3，客户端按不可用处理，不静默改档 |
+| 播放·新版取地址 | POST | `gateway/v6/priv_url`（`tracker.kugou.com`） | `resource{album_audio_id(字符串),hash}`、单值 `quality`（逐档一次）`tracker_param.key/viptoken`、`vip` | 登录 + VIP | `data[]`（每档一项，含 `quality/status/privilege/pay_type/fail_process/info`） | **实网明细全为加密**：8 首 × 4 档的 `info` 只给 `en_tracker_url`（`mgg`/`mflac`、`en_ekey` 约 960 字符），明文条目 0，只能查档位可用性，不能取可播地址。`album_audio_id` **必须发字符串**，发数字稳定返回 `status=0,error_code=20010`（与未登录同码）。`qualities[]` 数组只回第一条且 `high` 会漂移成 `flac`，须按 `quality` 单值逐档请求、按响应 `quality` 去重合并。`privilege>0` 不是付费标志（可播条目常为 8/10），付费/拦截按 `fail_process != 0 或 pay_type > 0` 判定，与 §8 的 `fail_process` 口径一致 |
 | 播放·取 auth | GET | `gateway/v1/authorization`（`trackercdngz.kugou.com`） | `auth`、`module_id=51`、`album_audio_id`、`hash`、`clientver=11561` | 登录 | `data.auth`、`data.open_time` | `auth` 先由 `/user/verify` 取 |
 | 播放·auth 取链 | GET | `gateway/tracker/v5/url` | 同取地址 + `auth`、`open_time`、`need_ogg=1`、`module_id=51` | 登录 | 同取地址 | 概念版免费听/AI 场景；phase 2 |
-| 歌单·我的歌单 | POST | `gateway/v7/get_all_list`（`cloudlist.service.kugou.com`） | body `userid,token,total_ver=979,type=2,page,pagesize`；query `plat=1,userid,token` | 登录 | `data.lists[]`（`listid/name/count/global_collection_id`，待登录态固化） | 我的歌单一页拉完再分页取歌 |
+| 歌单·我的歌单 | POST | `gateway/v7/get_all_list`（`cloudlist.service.kugou.com`） | body `userid,token,total_ver=979,type=2,page,pagesize`；query `plat=1,userid,token` | 登录 | `data.lists[]`（`listid/name/count/global_collection_id/musiclib_id/list_create_gid`，待登录态固化） | 我的歌单一页拉完再分页取歌；`musiclib_id` 是**数字 0 而非缺失**，判专辑须按 `!=0`，否则会过滤掉全部歌单；`list_create_gid` 是收藏歌单原始作者的 `global_collection_id` |
 | 歌单·详情 | POST | `gateway/v3/get_list_info`（`pubsongs.kugou.com`） | body `data=[{global_collection_id}]`、`userid`、`token` | 免登录 | `data[].listid/name/count/list_ver/global_collection_id/intro/pic` | 多个 id 用逗号拆成数组 |
-| 歌单·歌曲（公开） | GET | `gateway/pubsongs/v2/get_other_list_file_nofilt` | `global_collection_id`、`page`、`pagesize=30`、`begin_idx`、`plat=1`、`type=1`、`mode=1`、`extend_fields` | 免登录 | `data.songs[].fileid/mixsongid/album_id/hash/timelen/singerinfo/albuminfo`、`data.count` | 只能翻已公开歌单 |
-| 歌单·歌曲（我的） | POST | `gateway/v4/get_list_all_file_v3`（`cloudlist.service.kugou.com`） | `listid`、`userid`、`token`、`type`、`page`、`pagesize=300`、`allplatform=1` | 登录 | `data.songs[]`（fileid 等，待固化）、`data.list_ver` | 仅自建/收藏歌单 |
+| 歌单·歌曲（公开） | GET | `gateway/pubsongs/v2/get_other_list_file_nofilt` | `global_collection_id`、`page`、`pagesize=30`、`begin_idx`、`plat=1`、`type=1`、`mode=1`、`extend_fields` | 免登录 | `data.songs[].fileid/mixsongid/album_id/hash/timelen/singerinfo/albuminfo`、`data.count` | 只能翻已公开歌单；**收藏歌单曲目必须用 `list_create_gid` 走此接口**（见下行）；本次只验证 `type=1,mode=1` |
+| 歌单·歌曲（我的） | POST | `gateway/v4/get_list_all_file_v3`（`cloudlist.service.kugou.com`） | `listid`、`userid`、`token`、`type`、`page`、`pagesize=300`、`allplatform=1` | 登录 | `data.songs[]`（fileid 等，待固化）、`data.list_ver` | 仅自建/收藏歌单；**他人/收藏歌单在此恒返回空 `info`**（`count=0`，`type=0/1` 都一样），须改走公开接口 `/v2/get_other_list_file_nofilt` 并带原始作者 `list_create_gid`（用自己 id 同样为空） |
 | 歌单·新建/收藏 | POST | `gateway/cloudlist.service/v5/add_list` | body `name,type=0/1,source,list_create_userid,list_create_listid,is_pri`；query `last_area=gztx,userid,token`（type=0 时另带 `last_time`） | 登录 | `status`、`data.listid`（待固化） | type 0=新建，1=收藏歌单；均 phase 2 |
 | 歌单·删除/取消收藏 | POST | `gateway/v2/delete_list`（`cloudlist.service.kugou.com`） | body=AES`{listid,total_ver,type:1}`；query `key,clienttime,last_area=gztx,p` | 登录 | `status` | 云歌单 RSA；不重试；删除歌单 phase 2 |
 | 歌单·加歌 | POST | `gateway/cloudlist.service/v6/add_song` | body `listid,list_ver=0,data[{name,hash,album_id,mixsongid}]`；query `last_time,last_area=gztx,userid,token` | 登录 | `status`、`data` | 加「我喜欢」也走这里 |
@@ -178,14 +179,14 @@ kgo-tui 持久化：GUID/DEV/MAC/WEBGL/dfid 写入 `~/.config/kgo-tui/device.jso
 | 歌手·专辑 | POST | `gateway/kmr/v1/author/albums`（`openapi.kugou.com`，`kg-tid=36`） | `author_id`、`page`、`pagesize`、`sort`、`category=1`、`area_code=all` | 免登录 | `data[].album_id/album_name/publish_date/cover` | phase 2 |
 | 专辑·详情 | POST | `gateway/kmr/v2/albums`（`openapi.kugou.com`，`kg-tid=255`） | body `data=[{album_id}]`、`fields`、`is_buy` | 免登录 | `data[].album_id/album_name/authors/publish_date/intro` | `data` 是数组 |
 | 专辑·歌曲 | POST | `gateway/v1/album_audio/lite`（`openapi.kugou.com`，`kg-tid=255`） | `album_id`、`page`、`pagesize`、`is_buy` | 免登录 | `data.total`、`data.songs[].audio_info/base/album_info` | 概念版专用 `lite` 端点 |
-| 榜单·列表 | GET | `gateway/ocean/v6/rank/list` | `plat=2`、`withsong=1`、`parentid=0` | 免登录 | `data.info[].rankid/rankname/children` | phase 2 |
-| 榜单·歌曲 | POST | `gateway/openapi/kmr/v2/rank/audio`（`kg-tid=369`） | `rank_id`、`rank_cid`、`page`、`pagesize`、`type=1` | 免登录 | `data.songlist[].album_audio_id/album_id/audio_info.hash_128` | 顶层无 `hash` |
+| 榜单·列表 | GET | `gateway/ocean/v6/rank/list` | `plat=2`、`withsong=1`、`parentid=0` | 免登录 | `data.info[].rankid/rankname/children`、`extra.resp.all_total` | phase 2；曲目数在 `extra.resp.all_total`（实测 500）。`song_total` 常缺失，**不可回退 `play_times`**（那是播放次数，会把 10708320 当成曲目数） |
+| 榜单·歌曲 | POST | `gateway/openapi/kmr/v2/rank/audio`（`kg-tid=369`） | `rank_id`、`rank_cid`、`page`、`pagesize`、`type=1` | 免登录 | `data.songlist[].album_audio_id/album_id/audio_info.hash_128` | 顶层无 `hash`；`audio_info` 只给分档时长 `duration_128/320/flac/high`，没有通用 `duration`/`timelength`，时长取任一档回落 |
 | 新歌·速递 | POST | `gateway/musicadservice/container/v1/newsong_publish` | `rank_id`（tab）、`page`、`pagesize`、`user_id`、`area_code` | 免登录 | `data`（数组；越界时是空对象 `{}`） | tab：0/21608/28/24045/24047 |
-| 歌单·分类 | POST | `gateway/pubsongs/v1/get_tags_by_type` | `tag_type=collection`、`tag_id=0`、`source=3` | 免登录 | `data`（分类 tag） | 探索页筛选 |
+| 歌单·分类 | POST | `gateway/pubsongs/v1/get_tags_by_type` | `tag_type=collection`、`tag_id=0`、`source=3` | 免登录 | `data`（两层） | 探索页筛选；实网是**父分类 + `son[]` 叶子**两层（6 父 / 90 叶），`data` 本身是数组，只有叶子 `tag_id` 能用于分类歌单，父 id 恒返回 0 条 |
 
 v1 搜索只用 `song` + `special`；专辑、歌手、建议、热搜属于 phase 2（或搜索框增强），不要提前接。
 
-`/v6/search/complex`、`/v3/search/mixed` 等综合搜索不是 v1 主路径，需要时再按 `module/search_complex.js`、`search_mixed.js` 补。
+`/v6/search/complex` 已实网验证可用（见上表），但综合搜索不是 v1 主路径，默认是否启用由 UI 决定；`/v3/search/mixed` 仍按 `module/search_mixed.js` 待补。
 
 ## 7. 歌词
 
@@ -207,6 +208,8 @@ v1 搜索只用 `song` + `special`；专辑、歌手、建议、热搜属于 pha
 - 试听：`free_part=1`（`IsFreePart=1`）可能返回**片段 URL**（URL 路径含 `p_`，对应 `hash_offset` 的 60s/字节区间），但 `timeLength` 仍是整首长度；必须用 `fileSize`/`hash_offset` 判断，不能信 `timeLength`。kgo-tui 当前固定发 `IsFreePart=0`，并在响应带 `hash_offset.end_byte` 时用它收窄 `AudioSource.Size`（`internal/kugou/client_content.go:SongURL`）。
 - URL 时效：URL 路径带日期与 `ct` 时间戳，属于短期签名地址，通常小时级（具体时长待实测）。kgo-tui 由 `inferURLExpiry` 按 `ct + 1h` 推断 `ExpiresAt`（`internal/kugou/client_content.go`），该时长**待实测**。**不要持久化、不要跨会话复用**；播放失败/403 时重新取链。日志里去掉 query，只保留 host/path。
 - `song/url` 必须带 `dfid`（`register_dev`）；`free_part` 只对部分歌曲有效。`/song/url/new` 一次返回多音质，但上游注明音频加密暂不可解，v1 不用。
+- **Hi-Res（`high`）明文链路**：`/v5/url` + `quality=high` 对带 `hash_high` 的曲目实测返回明文 flac（65MB，HTTP 可达），所以 Hi-Res 不依赖 `/v6/priv_url`；曲目无该档时服务端拒绝降级（回 mp3），客户端按“该音质不存在”处理，不静默改档。
+- **`/v6/priv_url` 实网结论**：8 首 × 4 档全部只返回加密条目（`mgg`/`mflac`、`en_ekey`），明文 0 条，因此它只能用来**查档位可用性**，不能取可播放地址；播放仍走 `/v5/url`。可播条目 `_msg` 为 `Allow: the audio is free(copyright)`、`fail_process=0`、`pay_type=0`，`privilege` 常为 8/10——**`privilege>0` 不是付费标志**，付费/拦截按 `fail_process != 0 或 pay_type > 0`（与上文 `status=2` 看 `fail_process` 的口径一致）判定。请求 `high` 而响应条目 `quality=flac` 时按 flac 归类，不能当成 high。部分曲目的 `high` 档只给 `status=1` 但 `info` 无地址（`bitrate=0`、`filesize=0`），该语义**待验证**，当前按“档位不可用”处理。
 - VIP/版权失败要在 UI 明确区分“需要登录”“需要概念版 VIP”“该音质不存在”“试听片段”，不要笼统报网络错误。
 
 ## 9. 错误与风险
@@ -232,7 +235,7 @@ v1 搜索只用 `song` + `special`；专辑、歌手、建议、热搜属于 pha
 
 - 「我喜欢」歌单的定位：上游无 like 端点，kgo-tui 计划用 `/v7/get_all_list` 找到「我喜欢」的 `listid`，再用 `add_song`/`delete_songs` 加删；`listid` 是否固定、`type` 取值、返回的 `fileid` 与歌曲的对应关系都需登录态实测。FM 的红心另有 `action=click_red/cancel_red`（`personal_fm.js`），与歌单喜欢不是同一套。
 - `/user/playlist`、`/user/detail`、`/user/vip/detail` 的登录态响应字段（本次只验证了未登录错误码 `20010/20018`）。
-- `/v6/priv_url` 返回的音频是否真加密、Go 解码能否走通；若不能，v1 只用 `/v5/url`。
+- `/v6/priv_url` 实网 8 首 × 4 档全部返回加密条目（`mgg`/`mflac`），已确认**当前不能取明文**，只用于查档位；是否在 VIP/特定场景下会返回明文仍待验证，Go 解码未接入。`high` 档只给 `status=1` 但无地址（`bitrate=0`/`filesize=0`）的语义待定，当前按“档位不可用”处理。
 - KRC 翻译/罗马音候选如何与主歌词配对（`krctype`/`transuid`/`transname`/`parinfo` 的实际语义与 `[language:]` 的含义）。
 - `song/url` 的 URL 实际有效期与 CDN 域名的地域差异；`backupUrl` 是否同寿命。kgo-tui 暂按 `ct + 1h` 推断，需实测。
 - `register_dev` 应使用上游 `register` 还是 `android` 签名：kgo-tui 当前用 `android` 可拿到 dfid，上游文档写 `register`，需抓包确认。
@@ -241,3 +244,6 @@ v1 搜索只用 `song` + `special`；专辑、歌手、建议、热搜属于 pha
 - 云歌单 `createCloudRequest` 与 `playlistAesEncrypt` 两条路径在网关侧是否完全等价；`playlist/add` 的返回是否含 `listid`。
 - 概念版 `clientver` 的长期取值：11621/20809 是 5.3.21 与首页刷歌的实测值，客户端升级后需重新确认。
 - CSCC 播放上报（`d.kugou.com` 的 `/v3/qrydid` → `/v2/gen` → `/v2/post`，`user_listen_report.js`）与听歌等级同步；v1 不接，phase 2 再评估。
+- 探索发现 `3104` 卡片：子接口 `status=200` 且 `data.list` 有 9 个**频道**（不是歌曲），当前按空卡片处理；是否在 UI 展示频道入口待确认（取决于 `ui-ux.md`）。`3105`/`3106` 的 `list` 为空是服务端不投放，非解析问题。
+- `3107`（AI 免费听）歌曲在 `data.list`，已加回落；`3104`/`3105`/`3106` 的 `list` 项没有歌曲身份字段，解析会跳过，不会误判成歌。
+- `/v2/get_other_list_file_nofilt` 的 `type`/`mode` 只验证了 `type=1,mode=1`；其他组合待实测。
