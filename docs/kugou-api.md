@@ -109,7 +109,7 @@ kgo-tui 持久化：GUID/DEV/MAC/WEBGL/dfid 写入 `~/.config/kgo-tui/device.jso
 3. 轮询 `GET https://login-user.kugou.com/v2/get_userinfo_qrcode`（上游路由 `/login/qr/check`）：`plat=4`、`appid=3116`（标准版 1005）、`srcappid=2919`、`qrcode=<key>`、`dev=<KUGOU_API_DEV>`，web 签名。状态机：`0` 过期、`1` 待扫码、`2` 已扫码待确认、`4` 授权成功。
 4. `status=4` 时响应 `data.token`/`data.userid`；上游同时把这俩写入 Set-Cookie。Go 侧直接读 body，保存会话。
 5. 轮询间隔 1.5–2 秒，`0` 立即停止并提示重新生成；网络错误退避，但不能无限重试。整个流程是只读，允许自动重试轮询，**不要自动重试登录提交**。
-6. 二维码本地有效期按 **2 分钟** 处理（`internal/kugou/client_auth.go:qrTTL`）；key 响应未返回服务端过期时间，该 TTL 是 H5 登录页约定，**待验证**。
+6. 二维码本地有效期按 **2 分钟** 处理（`internal/kugou/client_auth.go:qrTTL`）；key 响应未返回服务端过期时间，该 TTL 是 H5 登录页约定，**待验证**。真机登录已确认该 URL 结构可完成授权；终端不易扫时账号页 `e` 导出同内容 PNG、`u` 显示完整链接，导出文件固定为 `<CacheDir>/kugou-login-qr.png`（0644，不含 key）。
 
 `login/qr/authorize`（`/v2/scan` → `/v2/authorize`）是“已登录设备给新设备授权”，不是本机登录必需，可 phase 2。
 

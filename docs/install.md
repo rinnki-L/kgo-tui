@@ -1,0 +1,70 @@
+# 安装、打包与发布建议
+
+本文只给打包者与发布者建议，不包含已发布的 AUR 包或二进制。当前仓库没有提供预编译产物。
+
+## 1. 构建事实
+
+- module：`github.com/rinnki-L/kgo-tui`，Go 版本以 `go.mod` 为准（当前 1.27.4）。
+- **不需要 CGO**，也不需要 C 工具链；`oto` 通过 `purego` 在运行期动态加载系统音频库。
+- 单进程、单二进制；Node 只在开发期用于协议对拍，发布物不包含 Node。
+- 运行期外部依赖：ALSA（`libasound`）；PulseAudio 环境需要 `libpulse`，纯 PipeWire 环境需要 `pipewire-pulse` 兼容层。
+- 版本号常量在 `internal/tui/model.go`（`Version = "0.1.0-dev"`），不是可由 `-ldflags -X` 覆盖的变量；正式打包若要填版本，需要发布前在源码中更新该常量（本项目发布准备阶段未改动内部代码）。
+
+## 2. 构建命令
+
+```bash
+export GOPROXY=https://goproxy.cn,direct   # 国内网络建议；可换其他镜像
+
+# 仅编译全部包（与 CI 一致，不产出可执行文件）
+make build
+
+# 产出发布二进制
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o kgo-tui ./cmd/kgo-tui
+
+# 验证
+go test ./... -count=1
+go vet ./...
+gofmt -l .
+```
+
+`make build` 等价于 `go build ./...`，只保证编译通过；要得到可分发文件，请显式使用 `-o`。`GOFLAGS` 无需特殊设置；交叉编译 Linux 其他架构时保持 `CGO_ENABLED=0` 即可。
+
+建议的二进制打包产物（命名自定，示例）：
+
+```text
+kgo-tui-<version>-linux-amd64.tar.gz
+  kgo-tui
+  LICENSE
+  README.md
+  docs/install.md
+```
+
+同时提供 SHA-256 校验和；不要附带音频、歌词、字体或任何来自酷狗的内容。
+
+## 3. Arch Linux / AUR 建议
+
+这里只给 PKGBUILD 结构建议，**未向 AUR 提交，也未验证包名可用性**。
+
+- 包名建议：`kgo-tui`，可另建 `kgo-tui-git`（VCS 版）。
+- 依赖：`depends=('alsa-lib')`；`optdepends=('pipewire-pulse: PipeWire 下的 PulseAudio 兼容' 'libpulse: PulseAudio 后端')`。
+- 构建依赖：`makedepends=('go')`；若上游要求特定 Go 小版本，用 `go` 的版本约束或文档说明，而不是在 PKGBUILD 里下载私有工具链。
+- 构建：在 `build()` 中设置 `export GOPROXY=${GOPROXY:-https://goproxy.cn,direct}`、`export CGO_ENABLED=0`、`export GOFLAGS=-trimpath`，执行 `go build -ldflags "-s -w" -o kgo-tui ./cmd/kgo-tui`。
+- 安装：`install -Dm755 kgo-tui "$pkgdir/usr/bin/kgo-tui"`；`install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"`；README 与 docs 可按需安装到 `/usr/share/doc/$pkgname/`。
+- 不要安装 `session.json`、`device.json`、`volume.json`、日志或缓存；这些由程序首次启动时在用户 XDG 目录下创建，目录 0700，会话/设备文件 0600。
+
+AUR 提交前必须自行完成：许可证核对（仓库根 `LICENSE` 为 MIT）、包构建与 `namcap`、在干净 chroot 中启动一次无音频设备回退路径、确认不打包任何酷狗内容。
+
+## 4. 其他发行版
+
+- Debian/Ubuntu：运行时依赖 `libasound2`；PulseAudio/PipeWire 环境加 `libpulse0`。包内只放二进制、LICENSE 与文档，`Description` 注明非官方客户端。
+- Fedora：`alsa-lib`，可选 `pulseaudio-libs`。
+- 通用 tarball：优先提供 `linux-amd64` / `linux-arm64`，静态 Go 二进制可直接运行，但目标机仍需音频库；无音频库时程序会回退静默播放并提示，不应把它伪装成“完整可用”。
+
+## 5. 发布检查清单
+
+1. `make check` 全绿（`go build ./...`、`go test ./... -count=1`、`go vet ./...`、`gofmt -l .` 为空）。
+2. `go test ./... -race -count=1` 通过；CI 见 `.github/workflows/ci.yml`。
+3. README 中的键位、路径、依赖与实际代码一致；`docs/` 的待确认项没有被写成已承诺能力。
+4. LICENSE、README 免责声明（逆向实现、上游 MIT 只覆盖代码、内容版权归酷狗、仅供个人学习）随包发布。
+5. 二进制不包含 token、cookie、设备指纹、播放 URL 或任何用户数据；发布前在全新 XDG 目录启动检查一次。
+6. 发布说明写清已知限制：真实声卡验收范围、VBR Seek 误差、URL/二维码有效期推断、歌单搜索数量、头像与动态主色占位。
