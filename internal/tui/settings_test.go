@@ -141,19 +141,36 @@ func TestSettingsImageProtocolTwoValuesAndPersistence(t *testing.T) {
 	}
 }
 
-func TestSettingsLyricsOnlyText(t *testing.T) {
-	m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(&staticStore{load: config.DefaultSettings()})))
+func TestSettingsLyricsModeCyclesFour(t *testing.T) {
+	store := &staticStore{load: config.DefaultSettings()}
+	m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(store)))
 	m = settingsCursorTo(t, m, 1)
-	next, cmd := press(t, m, keyPress('l', "l"))
-	m = next
-	if cmd != nil {
-		t.Fatal("歌词模式不可循环，不应发保存命令")
+	want := []struct {
+		mode  lyricMode
+		key   string
+		label string
+	}{
+		{lyricTranslation, "translation", "翻译"},
+		{lyricRoman, "roman", "罗马音"},
+		{lyricCombined, "combined", "组合"},
+		{lyricOriginal, "text", "原文"},
 	}
-	if m.settings.LyricsMode != "text" {
-		t.Fatalf("歌词模式 = %q, want text", m.settings.LyricsMode)
-	}
-	if !strings.Contains(m.status, "phase 2") {
-		t.Fatalf("状态 = %q", m.status)
+	for _, w := range want {
+		next, cmd := press(t, m, keyPress('l', "l"))
+		m = next
+		if cmd == nil {
+			t.Fatal("歌词模式切换应立即保存")
+		}
+		if !strings.Contains(m.status, w.label) || !strings.Contains(m.status, "立即生效") {
+			t.Fatalf("状态 = %q", m.status)
+		}
+		m = execCmd(t, m, cmd)
+		if m.lyric.mode != w.mode || m.settings.LyricsMode != w.key {
+			t.Fatalf("歌词模式 = %v/%q, want %v/%q", m.lyric.mode, m.settings.LyricsMode, w.mode, w.key)
+		}
+		if store.saved == nil || store.saved.LyricsMode != w.key {
+			t.Fatalf("落盘歌词模式 = %+v, want %q", store.saved, w.key)
+		}
 	}
 }
 
@@ -202,7 +219,7 @@ func TestSettingsLoadFailureFixedMessage(t *testing.T) {
 func TestSettingsFallbackUnavailableValues(t *testing.T) {
 	store := &staticStore{load: config.Settings{
 		Quality:       "hires",
-		LyricsMode:    "translation",
+		LyricsMode:    "karaoke",
 		Theme:         "weird",
 		ImageProtocol: "kitty",
 	}}
@@ -220,7 +237,7 @@ func TestSettingsFallbackUnavailableValues(t *testing.T) {
 		t.Fatal("回落应告知用户")
 	}
 	frame := plainContent(m.View())
-	for _, want := range []string{"已回落到 320K", "phase 2", "自动"} {
+	for _, want := range []string{"已回落到 320K", "歌词模式 karaoke 不可用", "自动"} {
 		if !strings.Contains(frame, want) {
 			t.Errorf("回落提示缺少 %q\n%s", want, frame)
 		}

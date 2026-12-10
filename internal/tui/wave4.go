@@ -83,6 +83,8 @@ func (m *Model) onLyricMsg(msg lyricMsg) {
 		m.lyrics[msg.key] = msg.lines
 		if len(msg.lines) == 0 {
 			m.status = "暂无歌词 · r 重试"
+		} else if hint := m.lyricFallbackHint(); hint != "" {
+			m.status = hint
 		}
 	}
 }
@@ -100,50 +102,21 @@ func currentLyricIndex(lines []kugou.LyricLine, pos time.Duration) int {
 }
 
 func (m Model) lyricModeName() string {
-	switch m.lyric.mode {
-	case lyricTranslation:
-		return "翻译"
-	case lyricRoman:
-		return "罗马音"
-	case lyricCombined:
-		return "组合"
-	default:
-		return "原文"
-	}
+	return lyricModeLabel(m.lyric.mode)
 }
 
-func (m *Model) cycleLyricMode() {
-	m.lyric.mode = (m.lyric.mode + 1) % 4
-	m.status = "歌词模式：" + m.lyricModeName() + "（v1 仅保证原文）"
+func (m *Model) cycleLyricMode() tea.Cmd {
+	return m.setLyricMode(nextLyricMode(m.lyric.mode, 1))
 }
 
-// lyricDisplayText 按当前模式选择歌词文本；缺失时退化到原文。
+// lyricDisplayText 返回右栏/FM 单行展示的歌词文本；缺失时退化到原文。
 func lyricDisplayText(line kugou.LyricLine, mode lyricMode, pos time.Duration) string {
-	switch mode {
-	case lyricTranslation:
-		if line.Translation != "" {
-			return line.Translation
-		}
-	case lyricRoman:
-		if line.Roman != "" {
-			return line.Roman
-		}
-	case lyricCombined:
-		out := line.Text
-		if line.Translation != "" {
-			out += " / " + line.Translation
-		}
-		return out
-	}
-	if len(line.Words) > 0 {
-		return line.Text
-	}
-	return line.Text
+	return lyricPanelText(line, mode)
 }
 
-// renderLyricLine 画一行歌词：KRC 有逐字时按进度高亮，否则整行高亮。
-func (m Model) renderLyricLine(line kugou.LyricLine, pos time.Duration, current bool) string {
-	text := lyricDisplayText(line, m.lyric.mode, pos)
+// renderLyricMainLine 画主行（原文）：KRC 有逐字时按进度高亮，否则整行高亮。
+func (m Model) renderLyricMainLine(line kugou.LyricLine, pos time.Duration, current bool) string {
+	text := line.Text
 	if !current {
 		return m.ui.Faint(text)
 	}
@@ -168,6 +141,18 @@ func (m Model) renderLyricLine(line kugou.LyricLine, pos time.Duration, current 
 		return m.ui.AccentBold(text)
 	}
 	return b.String()
+}
+
+// renderLyricLine 画右栏/FM 的单行歌词；沉浸页的主副行由 lyricRowGroup 负责。
+func (m Model) renderLyricLine(line kugou.LyricLine, pos time.Duration, current bool) string {
+	text := lyricDisplayText(line, m.lyric.mode, pos)
+	if !current {
+		return m.ui.Faint(text)
+	}
+	if len(line.Words) == 0 || lyricDisplayText(line, m.lyric.mode, pos) != line.Text {
+		return m.ui.AccentBold(text)
+	}
+	return m.renderLyricMainLine(line, pos, true)
 }
 
 func (m Model) lyricLoadingLines(width int, n int) []string {
@@ -219,33 +204,10 @@ func (m Model) immersiveLyricLines(n int, pos time.Duration) []string {
 		return placeholder
 	}
 	idx := currentLyricIndex(m.lyric.lines, pos)
-	radius := (n - 1) / 2
-	start := idx - radius
 	if idx < 0 {
-		start = 0
+		idx = 0
 	}
-	if start < 0 {
-		start = 0
-	}
-	if start+n > len(m.lyric.lines) {
-		start = len(m.lyric.lines) - n
-	}
-	if start < 0 {
-		start = 0
-	}
-	out := make([]string, 0, n)
-	for i := start; i < start+n && i < len(m.lyric.lines); i++ {
-		line := m.lyric.lines[i]
-		if i == idx {
-			out = append(out, m.renderLyricLine(line, pos, true))
-		} else {
-			out = append(out, m.ui.Faint(truncateText(lyricDisplayText(line, m.lyric.mode, pos), max(1, m.width-4))))
-		}
-	}
-	for len(out) < n {
-		out = append(out, "")
-	}
-	return out
+	return m.lyricWindow(n, idx, pos)
 }
 
 // ---- 封面 ----

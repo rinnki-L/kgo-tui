@@ -735,8 +735,7 @@ func (m Model) handleImmersiveKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.seek(10 * time.Second)
 		return m, nil
 	case "l":
-		m.cycleLyricMode()
-		return m, nil
+		return m, m.cycleLyricMode()
 	case "r":
 		return m, tea.Batch(m.reloadLyricCmd(), m.reloadCoverCmd())
 	case "p":

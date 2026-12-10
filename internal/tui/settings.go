@@ -216,11 +216,15 @@ func (m *Model) applySettings() {
 		notes = append(notes, fmt.Sprintf("音质 %q 不可用，已回落到 320K", m.settings.Quality))
 	}
 	switch s.LyricsMode {
-	case "", "text":
-		s.LyricsMode = "text"
+	case "text", "translation", "roman", "combined":
+		// 四种歌词模式均可用。
+		m.lyric.mode = lyricModeFromSetting(s.LyricsMode)
 	default:
+		if s.LyricsMode != "" {
+			notes = append(notes, "歌词模式 "+s.LyricsMode+" 不可用，已回落到原文")
+		}
 		s.LyricsMode = "text"
-		notes = append(notes, "歌词模式 "+s.LyricsMode+" 属于 phase 2，已回落到原文")
+		m.lyric.mode = lyricOriginal
 	}
 	switch s.Theme {
 	case "dark", "light":
@@ -339,10 +343,8 @@ func (m *Model) adjustSettings(delta int) tea.Cmd {
 		m.prepareQueue()
 		m.status = "音质：" + qualityLabels[idx] + "（下一次取地址生效）"
 	case 1:
-		// 翻译/罗马音 phase 2，v1 仅原文；不假装可循环。
-		m.settings.LyricsMode = "text"
-		m.status = "歌词模式：原文 · 翻译/罗马音属于 phase 2，v1 不提供"
-		return nil
+		mode := nextLyricMode(m.lyric.mode, delta)
+		return m.setLyricMode(mode)
 	case 2:
 		m.settings.Shuffle = !m.settings.Shuffle
 		m.syncQueueShuffle()
@@ -515,8 +517,8 @@ func (m *Model) settingsEnterStatus() {
 func (m Model) settingsRowValues() [settingsRows][3]string {
 	var rows [settingsRows][3]string
 	rows[0] = [3]string{"音质", qualityLabel(m.quality), "‹ " + qualityLabel(m.quality) + " ›"}
-	lyrics := "原文"
-	rows[1] = [3]string{"歌词模式", lyrics, "‹ " + lyrics + " ›（翻译/罗马音 phase 2）"}
+	lyrics := lyricModeLabel(m.lyric.mode)
+	rows[1] = [3]string{"歌词模式", lyrics, "‹ " + lyrics + " ›"}
 	rows[2] = [3]string{"随机播放", onOff(m.settings.Shuffle), "‹ " + onOff(m.settings.Shuffle) + " ›"}
 	themeValue := themeLabel(m.settings.Theme)
 	rows[3] = [3]string{"主题", themeValue, "‹ " + themeValue + " ›"}
@@ -597,6 +599,9 @@ func (m Model) settingsLines(innerW, innerH int) []string {
 func settingsNotes(m Model) []string {
 	notes := []string{
 		"主题、音量与播放偏好即时保存；图片协议下次启动生效",
+	}
+	if m.settingsCursor == 1 {
+		notes = append(notes, "歌词模式：原文/翻译/罗马音/组合循环，即时生效")
 	}
 	if m.settingsCursor == settingsEqualizerRow {
 		notes = append(notes, "均衡器：←/→ 选段 · +/- 1 dB（-12..+12）· 0/m 复位 · x 全平")

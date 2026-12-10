@@ -350,9 +350,6 @@ func (m Model) renderRightLines(h int) []string {
 		lines = append(lines, lyricLines...)
 	} else if line, _, ok := m.currentLyricLine(st.Position); ok {
 		lines = append(lines, fit(m.renderLyricLine(line, st.Position, true), innerW))
-		if line.Translation != "" && m.lyric.mode == lyricCombined {
-			lines = append(lines, m.ui.Faint(fit(line.Translation, innerW)))
-		}
 	} else {
 		lines = append(lines, m.ui.Faint(fit("暂无歌词", innerW)))
 	}
