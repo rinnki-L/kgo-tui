@@ -406,6 +406,8 @@ func (m *Model) onQRPollMsg(msg qrPollMsg) tea.Cmd {
 		m.qr = qrState{}
 		m.auth = authLoggedIn
 		m.profile.loaded = false
+		m.profile.user = kugou.User{} // 切换账号时不要短暂显示上一个账号的资料
+		m.profile.err = nil
 		m.clearAvatar()
 		m.playlistsLoaded = false
 		m.status = "登录成功 · 正在刷新资料与每日推荐…"
