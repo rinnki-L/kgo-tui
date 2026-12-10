@@ -514,6 +514,19 @@ func TestSearchPlaylistViewHasNoPlayback(t *testing.T) {
 	}
 }
 
+func TestDailyAndSearchFrameFitsAllWidths(t *testing.T) {
+	sizes := [][2]int{{120, 40}, {112, 30}, {88, 25}, {60, 24}, {45, 20}, {44, 20}, {40, 15}}
+	for _, size := range sizes {
+		w, h := size[0], size[1]
+		daily := loadedDaily(t, w, h, fake.New())
+		assertFullFrame(t, daily, w, h)
+		search := searched(t, w, h, fake.New(), "示例")
+		assertFullFrame(t, search, w, h)
+		search, _ = press(t, search, keyPress('v', "v"))
+		assertFullFrame(t, search, w, h)
+	}
+}
+
 func TestLoginModalMouseCancel(t *testing.T) {
 	api := fake.New()
 	m := loadedDaily(t, 120, 40, api)
