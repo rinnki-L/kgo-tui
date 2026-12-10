@@ -295,7 +295,7 @@ func TestClearDefaultParamsAndHeaders(t *testing.T) {
 	}
 }
 
-func TestEncryptKeyAndMissingSalt(t *testing.T) {
+func TestEncryptKeyUsesConfiguredOrDefaultSalt(t *testing.T) {
 	var key string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key = r.URL.Query().Get("key")
@@ -327,12 +327,45 @@ func TestEncryptKeyAndMissingSalt(t *testing.T) {
 		t.Fatalf("encryptKey = %q，期望 %q", key, wantKey)
 	}
 
+	// 未显式设置 SignKeySalt 时回落到内嵌默认盐，而不是报缺盐。
 	c2 := testClient(t, server.URL)
 	if _, err := c2.Do(context.Background(), &Request{
 		Method: http.MethodGet, URL: "/v5/url",
 		Params: Params{{Key: "hash", Value: "ABC"}}, Sign: SignAndroid, EncryptKey: true,
-	}); err == nil {
-		t.Fatal("缺少 SignKeySalt 时应报错")
+	}); err != nil {
+		t.Fatalf("未设置 SignKeySalt 应回落到默认盐: %v", err)
+	}
+	if want := SignKey("ABC", DefaultSignKeySalt, "3116", testMid, "0"); key != want {
+		t.Fatalf("默认 encryptKey = %q，期望 %q", key, want)
+	}
+}
+
+func TestNewClientSaltDefaults(t *testing.T) {
+	// 零值配置：三类盐都回落到内嵌默认值。
+	c, err := NewClient(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Config(); got.SignSalt != DefaultSignSalt || got.WebSalt != DefaultWebSalt || got.SignKeySalt != DefaultSignKeySalt {
+		t.Fatalf("零值配置未回落默认盐: %+v", got)
+	}
+
+	// 空字符串等同“未设置”，仍回落默认值。
+	c, err = NewClient(Config{SignSalt: "", WebSalt: "", SignKeySalt: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Config(); got.SignSalt != DefaultSignSalt || got.WebSalt != DefaultWebSalt || got.SignKeySalt != DefaultSignKeySalt {
+		t.Fatalf("空盐未回落默认值: %+v", got)
+	}
+
+	// 显式配置优先于默认值。
+	c, err = NewClient(Config{SignSalt: "s1", WebSalt: "w1", SignKeySalt: "k1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Config(); got.SignSalt != "s1" || got.WebSalt != "w1" || got.SignKeySalt != "k1" {
+		t.Fatalf("显式盐被覆盖: %+v", got)
 	}
 }
 

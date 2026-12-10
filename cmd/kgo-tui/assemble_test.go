@@ -328,6 +328,70 @@ func TestCloseCancelsBackgroundRefresh(t *testing.T) {
 	}
 }
 
+func TestAssembleSaltOverrideChainAndSourceLogging(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+
+	oldBuildSign := buildSignSalt
+	oldBuildWeb := buildWebSalt
+	oldBuildKey := buildSignKeySalt
+	t.Cleanup(func() {
+		buildSignSalt = oldBuildSign
+		buildWebSalt = oldBuildWeb
+		buildSignKeySalt = oldBuildKey
+	})
+
+	lg := &testLogger{}
+	var got kugou.Config
+	deps := testDeps(lg)
+	deps.Getenv = func(key string) string {
+		if key == envSignSalt {
+			return "env-android-salt"
+		}
+		return ""
+	}
+	// ldflags 注入只作次选：android 被环境变量覆盖，web 用构建注入，signKey 回落内嵌。
+	buildSignSalt = "build-android-salt"
+	buildWebSalt = "build-web-salt"
+	buildSignKeySalt = ""
+	deps.NewAccount = func(cfg kugou.Config, sessionPath string) (*kugou.Account, error) {
+		got = cfg
+		return kugou.NewAccount(cfg, sessionPath)
+	}
+
+	app := assemble(paths, config.DefaultSettings(), deps)
+	defer app.Close()
+
+	if got.SignSalt != "env-android-salt" {
+		t.Fatalf("环境变量未覆盖 android 盐: %q", got.SignSalt)
+	}
+	if got.WebSalt != "build-web-salt" {
+		t.Fatalf("构建注入未作为 web 盐次选: %q", got.WebSalt)
+	}
+	if got.SignKeySalt != kugou.DefaultSignKeySalt {
+		t.Fatalf("signKey 盐未回落内嵌默认: %q", got.SignKeySalt)
+	}
+	if !lg.has("签名盐来源: android=环境 web=构建注入 signKey=内嵌") {
+		t.Fatalf("缺少盐来源日志，日志: %v", lg.lines)
+	}
+	for _, line := range lg.lines {
+		secrets := map[string]string{
+			"DefaultSignSalt":    kugou.DefaultSignSalt,
+			"DefaultWebSalt":     kugou.DefaultWebSalt,
+			"DefaultSignKeySalt": kugou.DefaultSignKeySalt,
+			"env-sign-salt":      "env-android-salt",
+			"build-web-salt":     "build-web-salt",
+		}
+		for name, secret := range secrets {
+			if strings.Contains(line, secret) {
+				t.Fatalf("日志泄漏盐值（%s）: %s", name, line)
+			}
+		}
+	}
+}
+
 type stubPlayback struct {
 	closes  int
 	onClose func()

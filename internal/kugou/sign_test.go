@@ -40,6 +40,48 @@ func TestSignatureWebGolden(t *testing.T) {
 	}
 }
 
+// 用内嵌默认盐断言确定性；期望值由独立脚本（Python hashlib）按上游拼接规则算出。
+func TestDefaultSaltsGolden(t *testing.T) {
+	androidParams := Params{
+		{Key: "a", Value: 1},
+		{Key: "b", Value: 2},
+		{Key: "z", Value: Object{
+			{Key: "x", Value: "y"},
+			{Key: "n", Value: 3},
+		}},
+	}
+	if got, want := SignatureAndroid(androidParams, []byte(`{"q":1}`), DefaultSignSalt), "23cca15a81d5bdfc3a9a34032ba7219d"; got != want {
+		t.Fatalf("默认 android 签名 = %s，期望 %s", got, want)
+	}
+	get := Params{{Key: "a", Value: 1}, {Key: "z", Value: 2}}
+	if got, want := SignatureAndroid(get, nil, DefaultSignSalt), "bc96183034499bfec1bda10e93b2c01e"; got != want {
+		t.Fatalf("默认 android GET 签名 = %s，期望 %s", got, want)
+	}
+
+	webParams := Params{
+		{Key: "keyword", Value: "周杰伦"},
+		{Key: "platform", Value: "AndroidFilter"},
+		{Key: "page", Value: 1},
+	}
+	if got, want := SignatureWeb(webParams, []byte(`{"body":true}`), DefaultWebSalt), "75d4c5cd09870e4b5e6549ebfac39c1a"; got != want {
+		t.Fatalf("默认 web 签名 = %s，期望 %s", got, want)
+	}
+
+	if got, want := SignKey("ABC", DefaultSignKeySalt, "3116", "mid123", "42"), "b3547f7c1c35807736e199229589865f"; got != want {
+		t.Fatalf("默认 signKey = %s，期望 %s", got, want)
+	}
+	if got, want := SignKey("ABC", DefaultSignKeySalt, "3116", "mid123", ""), "0cea93a53980ea16b4226c6473ec5e46"; got != want {
+		t.Fatalf("默认 signKey（空 userid） = %s，期望 %s", got, want)
+	}
+
+	// 同一输入多次签名必须一致，不依赖随机或调用次序。
+	for i := 0; i < 5; i++ {
+		if got := SignatureAndroid(androidParams, []byte(`{"q":1}`), DefaultSignSalt); got != "23cca15a81d5bdfc3a9a34032ba7219d" {
+			t.Fatalf("默认 android 签名不确定: %s", got)
+		}
+	}
+}
+
 func TestSignatureRegisterGolden(t *testing.T) {
 	params := Params{{Key: "part", Value: 1}, {Key: "platid", Value: 2}}
 	got := SignatureRegister(params, "1014")

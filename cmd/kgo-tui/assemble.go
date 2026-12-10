@@ -20,11 +20,12 @@ import (
 	"github.com/rinnki-L/kgo-tui/internal/theme"
 )
 
-// 签名盐不写进仓库：优先读环境变量，构建时可用
+// 签名盐默认内嵌上游概念版 lite 公开常量（internal/kugou/constants.go，来源见那处注释）；
+// 优先读环境变量，构建时也可用
 //
 //	go build -ldflags "-X main.buildSignSalt=... -X main.buildWebSalt=... -X main.buildSignKeySalt=..."
 //
-// 注入；两者都没有时按未配置处理，请求会返回 MissingSaltError，由 TUI 落成可读状态。
+// 注入。覆盖顺序：环境变量 > ldflags > 内嵌默认。启动日志只打印来源，不打印盐值。
 var (
 	buildSignSalt    string
 	buildWebSalt     string
@@ -168,12 +169,10 @@ func assemble(paths config.Paths, settings config.Settings, deps assembleDeps) *
 	cfg.DeviceStore = store
 	cfg.Concurrency = settings.HTTPConcurrency
 	cfg.Proxy = strings.TrimSpace(deps.Getenv("KUGOU_API_PROXY"))
-	cfg.SignSalt = firstNonEmpty(strings.TrimSpace(deps.Getenv(envSignSalt)), buildSignSalt)
-	cfg.WebSalt = firstNonEmpty(strings.TrimSpace(deps.Getenv(envWebSalt)), buildWebSalt)
-	cfg.SignKeySalt = firstNonEmpty(strings.TrimSpace(deps.Getenv(envSignKeySalt)), buildSignKeySalt)
-	if cfg.SignSalt == "" || cfg.WebSalt == "" || cfg.SignKeySalt == "" {
-		a.warn("未配置概念版签名盐（%s/%s/%s 或构建注入），在线请求将不可用", envSignSalt, envWebSalt, envSignKeySalt)
-	}
+	var signSaltOrigin, webSaltOrigin, signKeySaltOrigin saltOrigin
+	cfg.SignSalt, signSaltOrigin = resolveSalt(deps.Getenv(envSignSalt), buildSignSalt, kugou.DefaultSignSalt)
+	cfg.WebSalt, webSaltOrigin = resolveSalt(deps.Getenv(envWebSalt), buildWebSalt, kugou.DefaultWebSalt)
+	cfg.SignKeySalt, signKeySaltOrigin = resolveSalt(deps.Getenv(envSignKeySalt), buildSignKeySalt, kugou.DefaultSignKeySalt)
 
 	acct, err := deps.NewAccount(cfg, paths.SessionFile)
 	if err != nil {
@@ -203,6 +202,10 @@ func assemble(paths config.Paths, settings config.Settings, deps assembleDeps) *
 	a.Logger.logf(
 		"启动: 数据层=%t 已登录=%t 音频回退=%t 并发=%d 主题=%s",
 		a.API != nil, a.Authenticated, a.AudioFallback, settings.HTTPConcurrency, settings.Theme,
+	)
+	a.Logger.logf(
+		"签名盐来源: android=%s web=%s signKey=%s",
+		signSaltOrigin, webSaltOrigin, signKeySaltOrigin,
 	)
 	return a
 }
@@ -306,13 +309,25 @@ func (a *app) Close() {
 	})
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v)
-		}
+// saltOrigin 说明某个签名盐来自哪里；只用于日志，不携带盐值。
+type saltOrigin string
+
+const (
+	saltOriginEmbedded saltOrigin = "内嵌"
+	saltOriginEnv      saltOrigin = "环境"
+	saltOriginBuild    saltOrigin = "构建注入"
+)
+
+// resolveSalt 按「环境变量 > ldflags > 内嵌默认」选择盐，并返回来源。
+// 空白值视为未设置。
+func resolveSalt(env, build, fallback string) (string, saltOrigin) {
+	if v := strings.TrimSpace(env); v != "" {
+		return v, saltOriginEnv
 	}
-	return ""
+	if v := strings.TrimSpace(build); v != "" {
+		return v, saltOriginBuild
+	}
+	return fallback, saltOriginEmbedded
 }
 
 // settingsStore 在 config.LoadSettings/SaveSettings 之上记录最后一次成功值，

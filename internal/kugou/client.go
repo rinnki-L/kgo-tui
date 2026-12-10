@@ -34,7 +34,7 @@ var DefaultHeaders = map[string]string{
 }
 
 // Config 是 Client 的依赖配置。零值字段在 NewClient 里收敛为默认值；
-// 盐值必须由调用方注入，仓库不保存任何签名密钥。
+// 盐值为空时回落到 constants.go 的内嵌 lite 默认盐，非空显式值优先。
 type Config struct {
 	BaseURL       string
 	AppID         string
@@ -73,13 +73,16 @@ type Config struct {
 	RegisterBaseURL string
 }
 
-// DefaultConfig 返回可直接使用的默认配置（盐值仍为空）。
+// DefaultConfig 返回可直接使用的默认配置，包含内嵌的 lite 签名盐。
 func DefaultConfig() Config {
 	return Config{
 		BaseURL:         DefaultBaseURL,
 		AppID:           DefaultAppID,
 		ClientVersion:   DefaultClientVersion,
 		UserAgent:       DefaultUserAgent,
+		SignSalt:        DefaultSignSalt,
+		WebSalt:         DefaultWebSalt,
+		SignKeySalt:     DefaultSignKeySalt,
 		Timeout:         10 * time.Second,
 		Concurrency:     4,
 		Retries:         2,
@@ -197,6 +200,16 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	if cfg.RegisterSalt == "" {
 		cfg.RegisterSalt = "1014"
+	}
+	// 空值视为未设置，回落到内嵌 lite 默认盐；非空显式配置优先。
+	if cfg.SignSalt == "" {
+		cfg.SignSalt = def.SignSalt
+	}
+	if cfg.WebSalt == "" {
+		cfg.WebSalt = def.WebSalt
+	}
+	if cfg.SignKeySalt == "" {
+		cfg.SignKeySalt = def.SignKeySalt
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now

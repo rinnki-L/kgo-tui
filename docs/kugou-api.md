@@ -23,6 +23,8 @@
 
 以上数值是“上游当前版本”，必须随上游更新；客户端升级后 `clientver` 可能上调。概念版 App 5.3.21 的 versionCode 实测为 `11621`，部分新版端点对低版本静默返回空数据，因此存在**按端点覆盖**：
 
+kgo-tui 内嵌上游公开常量作为默认签名盐（`internal/kugou/constants.go`），来源 commit `795b67b`；仍可用 `KGO_*` 环境变量或 ldflags 覆盖，覆盖顺序为环境变量 > ldflags > 内嵌默认。文档不复制盐值。
+
 | 端点族 | 覆盖值 | 依据 |
 |---|---|---|
 | 搜索 song/album | `clientver=201` | `module/search.js`（lite 分支） |
