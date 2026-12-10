@@ -14,11 +14,19 @@ import (
 
 // settingsRows 是设置页的固定行数（版本行为只读信息）。
 const (
-	settingsRows         = 9
+	settingsRows         = 10
 	settingsVolumeRow    = 5
 	settingsVersionRow   = 6
 	settingsEqualizerRow = 7
 	settingsGaplessRow   = 8
+	settingsCrossfeedRow = 9
+)
+
+// crossfeedKeys 是交叉馈送档位的持久化取值，顺序与 player.CrossfeedPreset 一致。
+// crossfeedLabels 是对应的中文展示文案。
+var (
+	crossfeedKeys   = [4]string{"off", "light", "medium", "strong"}
+	crossfeedLabels = [4]string{"关闭", "轻", "中", "强"}
 )
 
 // equalizerFreqLabels 是 10 段 EQ 的频率标签，与 player.EqualizerBands 对齐。
@@ -87,6 +95,37 @@ func (m *Model) applyEqualizer(notify bool) bool {
 	}
 	m.equalizerNote = ""
 	setter.SetEqualizer(equalizerBands(m.settings))
+	return true
+}
+
+// crossfeedSetter 是播放器的可选窄接口；没有实现的播放器跳过应用并提示。
+// 方法签名与 player.Engine.SetCrossfeed 一致，但这里不依赖具体引擎。
+type crossfeedSetter interface {
+	SetCrossfeed(player.CrossfeedPreset)
+}
+
+// crossfeedIndex 把持久化档位映射到 0..3；空值与越界值按关闭处理。
+func crossfeedIndex(v string) int {
+	for i, key := range crossfeedKeys {
+		if v == key {
+			return i
+		}
+	}
+	return 0
+}
+
+// applyCrossfeed 把当前档位应用到播放器；notify 为 true 时把不支持提示写进状态。
+func (m *Model) applyCrossfeed(notify bool) bool {
+	setter, ok := m.playback.(crossfeedSetter)
+	if !ok || m.playback == nil {
+		if notify {
+			m.crossfeedNote = "当前播放器不支持交叉馈送，偏好已保存但未生效"
+			m.status += " · " + m.crossfeedNote
+		}
+		return false
+	}
+	m.crossfeedNote = ""
+	setter.SetCrossfeed(player.CrossfeedPreset(crossfeedIndex(m.settings.Crossfeed)))
 	return true
 }
 
@@ -349,6 +388,13 @@ func (m *Model) adjustSettings(delta int) tea.Cmd {
 		} else {
 			m.status = "无缝衔接：" + onOff(m.settings.Gapless) + " · 当前播放器不支持，偏好已保存但未生效"
 		}
+	case settingsCrossfeedRow:
+		idx := (crossfeedIndex(m.settings.Crossfeed) + delta + len(crossfeedKeys)) % len(crossfeedKeys)
+		m.settings.Crossfeed = crossfeedKeys[idx]
+		m.status = "交叉馈送：" + crossfeedLabels[idx]
+		if m.applyCrossfeed(true) {
+			m.status += "（已立即生效）"
+		}
 	default:
 		return nil
 	}
@@ -418,9 +464,12 @@ func (m *Model) onSettingsSavedMsg(msg settingsSavedMsg) tea.Cmd {
 		return m.persistSettings()
 	}
 	if m.page == PageSettings {
-		if m.equalizerNote != "" {
+		switch {
+		case m.equalizerNote != "":
 			m.status = m.equalizerNote
-		} else {
+		case m.crossfeedNote != "":
+			m.status = m.crossfeedNote
+		default:
 			m.status = "已保存设置 · 图片协议下次启动生效"
 		}
 	}
@@ -483,6 +532,8 @@ func (m Model) settingsRowValues() [settingsRows][3]string {
 	rows[settingsEqualizerRow] = [3]string{"均衡器", eq, eq}
 	gapless := onOff(m.settings.Gapless)
 	rows[settingsGaplessRow] = [3]string{"无缝衔接", gapless, "‹ " + gapless + " ›"}
+	crossfeed := crossfeedLabels[crossfeedIndex(m.settings.Crossfeed)]
+	rows[settingsCrossfeedRow] = [3]string{"交叉馈送", crossfeed, "‹ " + crossfeed + " ›"}
 	return rows
 }
 
@@ -553,8 +604,14 @@ func settingsNotes(m Model) []string {
 	if m.settingsCursor == settingsGaplessRow {
 		notes = append(notes, "无缝衔接：开场自动预载下一首；关闭后曲目边界按常规切歌")
 	}
+	if m.settingsCursor == settingsCrossfeedRow {
+		notes = append(notes, "交叉馈送：←/→ 在 关闭/轻/中/强 间循环，收敛低频声像")
+	}
 	if m.equalizerNote != "" {
 		notes = append(notes, m.equalizerNote)
+	}
+	if m.crossfeedNote != "" {
+		notes = append(notes, m.crossfeedNote)
 	}
 	if m.settingsNote != "" {
 		notes = append(notes, m.settingsNote)

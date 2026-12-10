@@ -21,6 +21,7 @@ type Settings struct {
 	HTTPConcurrency int       `json:"http_concurrency"`    // HTTP 并发上限
 	Equalizer       []float64 `json:"equalizer,omitempty"` // 10 段均衡器增益（dB），空切片=全平
 	Gapless         bool      `json:"gapless"`             // 无缝衔接；旧配置缺省时视为开启
+	Crossfeed       string    `json:"crossfeed"`           // 交叉馈送 "off"/"light"/"medium"/"strong"；旧配置缺省关闭
 }
 
 // DefaultSettings 返回所有默认值。
@@ -34,14 +35,17 @@ func DefaultSettings() Settings {
 		HTTPConcurrency: 4,
 		Equalizer:       []float64{}, // 空切片=全平
 		Gapless:         true,
+		Crossfeed:       "off",
 	}
 }
 
-// UnmarshalJSON 让旧配置缺少 gapless 字段时默认开启，同时保留显式 false。
+// UnmarshalJSON 让旧配置缺少 gapless 字段时默认开启、缺少 crossfeed 时默认关闭，
+// 同时保留显式的 gapless=false 与 crossfeed 档位。
 func (s *Settings) UnmarshalJSON(data []byte) error {
 	type plain Settings
 	tmp := plain(*s)
 	tmp.Gapless = true
+	tmp.Crossfeed = "off"
 	if err := json.Unmarshal(data, &tmp); err != nil {
 		return err
 	}
@@ -68,7 +72,18 @@ func (s Settings) Normalize() Settings {
 		s.HTTPConcurrency = d.HTTPConcurrency
 	}
 	s.Equalizer = normalizeEqualizer(s.Equalizer)
+	s.Crossfeed = normalizeCrossfeed(s.Crossfeed)
 	return s
+}
+
+// normalizeCrossfeed 把交叉馈送档位收敛到四个合法值之一；空值与越界值一律关闭。
+func normalizeCrossfeed(v string) string {
+	switch v {
+	case "off", "light", "medium", "strong":
+		return v
+	default:
+		return "off"
+	}
 }
 
 // normalizeEqualizer 清洗 10 段均衡器增益：

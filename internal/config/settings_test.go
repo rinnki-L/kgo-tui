@@ -197,3 +197,86 @@ func TestSettingsGaplessDefaultAndRoundTrip(t *testing.T) {
 		t.Fatal("显式关闭的 gapless 往返后不应被改成开启")
 	}
 }
+
+func TestSettingsCrossfeedDefaultAndRoundTrip(t *testing.T) {
+	if got := DefaultSettings().Crossfeed; got != "off" {
+		t.Fatalf("默认交叉馈送 = %q, want off", got)
+	}
+
+	// 旧配置缺少 crossfeed 字段时应关闭。
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"quality":"320"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if loaded.Crossfeed != "off" {
+		t.Fatalf("缺省 crossfeed = %q, want off", loaded.Crossfeed)
+	}
+
+	// 显式档位要能往返，并写进 JSON。
+	loaded.Crossfeed = "strong"
+	if err := SaveSettings(path, loaded); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"crossfeed": "strong"`) {
+		t.Fatalf("JSON 应包含显式 crossfeed=strong: %s", data)
+	}
+	again, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if again.Crossfeed != "strong" {
+		t.Fatalf("crossfeed 往返 = %q, want strong", again.Crossfeed)
+	}
+}
+
+func TestSettingsCrossfeedNormalize(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"空值", "", "off"},
+		{"关闭", "off", "off"},
+		{"轻", "light", "light"},
+		{"中", "medium", "medium"},
+		{"强", "strong", "strong"},
+		{"越界", "weird", "off"},
+		{"大小写不符", "Strong", "off"},
+		{"数字字符串", "3", "off"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := normalizeCrossfeed(c.in)
+			if got != c.want {
+				t.Fatalf("normalizeCrossfeed(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+func TestSettingsCrossfeedOldConfigCompatible(t *testing.T) {
+	// 完全没有 crossfeed 字段的旧配置：保持其它字段不变，交叉馈送关闭。
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"quality":"flac","shuffle":true,"lyrics_mode":"text","theme":"dark","image_protocol":"kitty","http_concurrency":8,"equalizer":[-12,0,0,0,0,0,0,0,0,12],"gapless":false}`
+	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("旧配置应能正常读取: %v", err)
+	}
+	if s.Crossfeed != "off" {
+		t.Fatalf("旧配置交叉馈送 = %q, want off", s.Crossfeed)
+	}
+	if s.Quality != "flac" || !s.Shuffle || s.Theme != "dark" || s.HTTPConcurrency != 8 || s.Gapless {
+		t.Fatalf("旧配置其它字段读取错误: %+v", s)
+	}
+}

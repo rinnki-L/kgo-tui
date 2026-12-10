@@ -399,6 +399,7 @@ type Model struct {
 	settingsDirty   bool   // 保存期间又有改动；完成后再补一次保存
 	eqBand          int    // 均衡器当前段（0..9）
 	equalizerNote   string // 播放器不支持均衡器时的持续提示
+	crossfeedNote   string // 播放器不支持交叉馈送时的持续提示
 	volume          int    // 0..100；播放栏、沉浸页、设置页共用
 
 	// 播放队列上下文：来源与真实 player.Queue；nowPlaying 用于列表 ♪ 标记。
@@ -507,6 +508,8 @@ func New(pb player.Playback, opts ...Option) Model {
 	m.applyEqualizer(false)
 	// 无缝衔接默认开启；有设置存储时 WithSettingsStore 已按盘上值应用过。
 	m.applyGapless()
+	// 交叉馈送档位同样在构造期应用一次；播放器不支持时静默跳过。
+	m.applyCrossfeed(false)
 	// 记录当前边界计数，避免把构造前已发生的切歌误判为本次 tick 的新边界。
 	if reader, ok := m.playback.(trackSeqReader); ok {
 		m.lastTrackSeq = reader.TrackSeq()
