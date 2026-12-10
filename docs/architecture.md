@@ -76,17 +76,19 @@ internal/audio/   输出设备封装（oto / beep speaker）、重采样、音�
 internal/imagecache/ 封面异步下载、缩放、字节 LRU 与单飞合并（TUI 已接入）
 internal/config/  XDG 路径、设置、会话与 Token、日志脱敏；音量由宿主侧 `volume.json` 持久化
 internal/theme/   配色 token、深浅主题、封面主色明暗适配
+internal/desktop/ MPRIS（D-Bus）服务导出：Root/Player/Properties/Introspectable、快照与请求队列；只依赖标准库 + godbus（M1 已实现）
 ```
 
 依赖方向（编译期事实）：
 
-- `cmd` → `tui, kugou, player, audio, config, theme`；具体实现的装配只发生在这里，其他包不 `new` 实现。
-- `tui` → `kugou`(接口)、`player`(接口)、`config`、`theme`；只持有 `MusicAPI`、`Playback`、`Store` 三个注入值，不 import `internal/audio`。封面由 `tui` 在 `tea.Cmd` 里调用注入的 `imagecache.Cache.Get`；音量通过可选的 `VolumeStore` 窄接口读写，不直接碰文件。
+- `cmd` → `tui, kugou, player, audio, config, theme, desktop`；具体实现的装配只发生在这里，其他包不 `new` 实现。桌面集成由 `cmd` 装配：`cmd/kgo-tui/desktop.go` 桥接 `desktop.Service` 与 `Playback`，`tui` 不参与其初始化。
+- `tui` → `kugou`(接口)、`player`(接口)、`config`、`theme`；只持有 `MusicAPI`、`Playback`、`Store` 三个注入值，不 import `internal/audio`，也**不 import `internal/desktop`**。封面由 `tui` 在 `tea.Cmd` 里调用注入的 `imagecache.Cache.Get`；音量通过可选的 `VolumeStore` 窄接口读写，不直接碰文件。桌面动作未来经 `tui.DesktopPort` / `DesktopActionMsg` 这类窄接口入主循环，不直接调 D-Bus。
+- `desktop` → 标准库 + `github.com/godbus/dbus/v5`；不 import `tui`、`player`、`kugou`，位置通过注入的 `func() time.Duration`（`Playback.Position`）读取，状态用自己的枚举，避免把播放实现的锁带进 D-Bus 分发 goroutine。
 - `imagecache` → 标准库、`golang.org/x/image`、`theme`（复用主色提取）；不 import Bubble Tea、`kugou` 或 `player`。
 - `player` → `kugou`(仅模型)、`audio`；`audio` → `oto`/`beep`，只暴露 `Sink`（打开、写帧、音量、`Flush`、关闭）。
 - `kugou` 不知道 UI 存在；错误必须能区分「未登录 / 无版权 / VIP / URL 过期 / 网络失败」。
 
-当前装配进度（以 HEAD 为准）：`cmd/kgo-tui` 已解析 XDG 设置/主题/会话，构造 `kugou.Account`（`Client` + 0600 会话落盘）、设备身份、`player.Engine`（失败回退 `player.Fake`）与 `imagecache.Cache`，并通过 `WithAPI`/`WithSettingsStore`/`WithImageCache`/`WithVolume`/`WithAuthState` 注入 TUI；后台补 dfid 并刷新 token，退出统一 `Close`（取消刷新、关引擎、flush 设置与音量、关日志）。`internal/tui` 已接线每日推荐、搜索、我的歌单、账号扫码、设置、播放栏、播放队列、沉浸页、封面、歌词与频谱。登录态由装配时已知的真实会话状态显式注入，数据请求成功不再推断已登录。测试可继续用 `WithAPI` 注入假实现，用 `WithAuthState` 指定登录态。
+当前装配进度（以 HEAD 为准）：`cmd/kgo-tui` 已解析 XDG 设置/主题/会话，构造 `kugou.Account`（`Client` + 0600 会话落盘）、设备身份、`player.Engine`（失败回退 `player.Fake`）与 `imagecache.Cache`，并通过 `WithAPI`/`WithSettingsStore`/`WithImageCache`/`WithVolume`/`WithAuthState` 注入 TUI；后台补 dfid 并刷新 token，退出统一 `Close`（取消刷新、关引擎、flush 设置与音量、关日志）。`internal/tui` 已接线每日推荐、搜索、我的歌单、账号扫码、设置、播放栏、播放队列、沉浸页、封面、歌词与频谱。登录态由装配时已知的真实会话状态显式注入，数据请求成功不再推断已登录。桌面集成（`internal/desktop`）已由 `cmd` 装配：启动时尝试 `desktop.Start`，失败静默降级；后台轮询播放快照发布 MPRIS，基础控制落到 `Playback`；`Close` 幂等。测试可继续用 `WithAPI` 注入假实现，用 `WithAuthState` 指定登录态。
 
 ## 5. 接口草案
 
@@ -217,7 +219,7 @@ type Playback interface {
 
 ## 6. 关键数据流
 
-- **启动与恢复会话**：`cmd` 读 XDG 配置 → 加载设置并解析主题、恢复音量 → 构造会话/设备/数据层/播放层/封面缓存（`cmd/kgo-tui/assemble.go`）→ 用真实会话状态 `WithAuthState(bool)` 注入 TUI → `tea.NewProgram`。没有会话时先渲染骨架，在线请求落到可读状态；签名盐已内嵌默认值（环境变量/ldflags 可覆盖），缺省不会再向界面抛内部错误。`NewEngine` 无设备时回退 `player.Fake` 并记录警告；首个 `Cmd` 拉每日推荐，资料在账号页或登录成功后加载，数据到了再填。**登录态只来自会话/资料/扫码/退出的显式结果**：匿名每日推荐成功不会把界面标成已登录。
+- **启动与恢复会话**：`cmd` 读 XDG 配置 → 加载设置并解析主题、恢复音量 → 构造会话/设备/数据层/播放层/封面缓存（`cmd/kgo-tui/assemble.go`）→ 用真实会话状态 `WithAuthState(bool)` 注入 TUI → `tea.NewProgram`。没有会话时先渲染骨架，在线请求落到可读状态；签名盐已内嵌默认值（环境变量/ldflags 可覆盖），缺省不会再向界面抛内部错误。`NewEngine` 无设备时回退 `player.Fake` 并记录警告；首个 `Cmd` 拉每日推荐，资料在账号页或登录成功后加载，数据到了再填。**登录态只来自会话/资料/扫码/退出的显式结果**：匿名每日推荐成功不会把界面标成已登录。装配后 `cmd` 尝试 `desktop.Start` 暴露 MPRIS：无 D-Bus 会话总线、名字被占用（`desktop` 回退到 `.instance<pid>`）或任何初始化失败都只记一条日志并静默降级，TUI 完整启动；`KGO_DESKTOP=off` 可整体关闭。启动后由 `desktopRuntime` 每 500ms 轮询 `Playback` 快照发布给 MPRIS，退出时 `app.Close()` 先取消桌面 context、再幂等关闭 `desktop.Service` 与播放引擎（见 `docs/desktop-integration.md` §3.4 关闭顺序）。
 - **后台刷新与退出**：`startSessionRefresh` 在后台补设备 dfid，有会话时 `login_by_token` 刷新一次，不阻塞首帧；刷新返回未登录时向状态栏注入「登录已失效，请重新扫码」的一次性提示。`q` 确认、`Ctrl+C`、`SIGTERM` 都走同一个 `app.Close()`，取消刷新、关闭引擎、flush 设置与音量并关日志。
 - **扫码登录**：账号页发 `LoginQR` → 得到 `QRChallenge{Key,URL}` → 在 `tea.Cmd` 内用 `github.com/skip2/go-qrcode` 生成模块矩阵并画成半块字符（`internal/tui/qr.go`，当前未走 `tea.Image`/图片协议）→ `tea.Tick` 按 1.8s 轮询 `LoginQRPoll` → 成功后写会话文件（0600）并让资料、每日推荐、歌单重取；过期或取消由用户按键触发，不自动重试。
 - **搜索到播放**：输入提交 → 递增 `searchGen` → 歌曲搜索优先调用窄接口 `SearchWithTotal`（客户端实现；`MusicAPI.Search` 保持兼容）→ 回包比对代次，过期丢弃 → 选中入队 → `SongURL(song, quality)` → `Playback.Load(ctx, src)` → `Play()`。搜索状态栏有上游 `total` 时显示「共 N 首」，否则标注「本页 N 首」；歌单搜索仍只有本页条数。取链失败（VIP/无版权/网络）只提示，不自动跳下一首；队列播放时提前取下一首地址，失败不影响当前曲目。

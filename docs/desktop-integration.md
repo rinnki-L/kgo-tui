@@ -1,6 +1,6 @@
-# kgo-tui 桌面集成可行性评估（phase 2）
+# kgo-tui 桌面集成：M1 已实现与可行性评估（phase 2）
 
-本文评估 MPRIS、系统媒体键、桌面通知、托盘与自动更新，给出「做 / 不做 / 条件做」的结论、Go 生态中的真实库、Linux 现实约束，以及可以直接排期的架构落点。本文只做方案，不含实现代码；结论以评估基线 `b3069c0` 的 `Playback`/`Queue`/TUI 能力为准（评估期间仓库继续有提交，若后续播放接口变化需复核 §3.2）。
+本文评估 MPRIS、系统媒体键、桌面通知、托盘与自动更新，给出「做 / 不做 / 条件做」的结论、Go 生态中的真实库、Linux 现实约束，以及可以直接排期的架构落点。**MPRIS 的 M1 已经落地（见「M1 已实现」小节），下文 §1–§11 保留完整的评估与取舍分析，作为后续阶段的依据，不因 M1 完成而删除。** 结论以评估基线 `b3069c0` 的 `Playback`/`Queue`/TUI 能力为准（评估期间仓库继续有提交，若后续播放接口变化需复核 §3.2）。
 
 前置约束来自项目本身：
 
@@ -9,6 +9,35 @@
 - 终端优先；SSH/无图形会话下也必须完整可用（`docs/features.md` §1）。
 - 桌面集成属 phase 2，v1 不验收（`docs/features.md` §2、§8）。
 - `internal/tui` 不 import `internal/desktop`；D-Bus 只能通过 `tea.Cmd`/`tea.Msg` 与主循环交互。
+
+## M1 已实现（落地状态）
+
+截至 HEAD `7faa68e`，MPRIS 的 M1 已落地并随 `cmd` 装配进入主二进制。下面只记录**实际落地、已知偏差、未接线项与下一步**；评估过程、库选型与体积取舍仍见 §1–§11。
+
+**实际落地**
+
+- `internal/desktop`（`456b1e3`）：依赖 `github.com/godbus/dbus/v5`，导出 Root（`org.mpris.MediaPlayer2`）、Player（`org.mpris.MediaPlayer2.Player`）、Properties（`org.freedesktop.DBus.Properties`）与 Introspectable（`org.freedesktop.DBus.Introspectable`）；提供元数据、`Position`、`PlaybackStatus`，以及 `PlayPause`/`Seek`/`SetPosition`/`SetVolume` 控制。连接失败静默降级；目标总线名被占用时回退到 `org.mpris.MediaPlayer2.kgo-tui.instance<pid>`。
+- `cmd` 装配（`982bf72`、`7faa68e`）：启动时尝试 `desktop.Start`，失败只记日志不影响 TUI；退出走幂等 `Close`（`sync.Once`）；版本号可由 `-ldflags "-X main.buildVersion=..."` 注入；后台每 500ms 轮询播放快照发布给 MPRIS，并把桌面请求桥接到现有 `Playback` 的基础控制；`KGO_DESKTOP=off` 可整体关闭。
+- `PlaybackStatus` 已按 §3.2 的映射表把内部六态收敛为 `Playing`/`Paused`/`Stopped` 三态。
+- 体积实测：+2,334,720 B（+20.7%），与 §3.5 的「+20% 左右」量级一致。
+
+**已知偏差（§3.2 的有意偏离与实现取舍）**
+
+- `mpris:trackid` 路径用下划线：`/com/kugou/kgo_tui/track/<hash>`（D-Bus 对象路径元素只允许 `[A-Za-z0-9_]`，模块名的连字符必须换成下划线）。
+- M1 不提供 `mpris:artUrl`（可选字段，见 §3.2/§3.3）。
+- `Stop` 用「暂停 + `Seek(0)`」近似，上报暂停态而不是 `Stopped`。
+- 属性接口为手写实现（未用 `prop`/`introspect` 子包）：`Position` 每次必须直接读注入的 `Playback.Position()` 实时值，不能读滞后快照。
+
+**未接线项（等待 TUI `DesktopPort`）**
+
+- `Next` / `Previous` / `SetShuffle` / `Quit`：当前只记录一次说明后忽略（`warnUnhandled`），不伪造行为；接线前不声称这些动作可用。
+- 曲目元数据：`desktop` 侧的映射与测试已实现，但 `cmd` 的快照轮询只填状态/位置/时长/音量，标题/歌手/专辑等待 TUI `DesktopPort` 注入。
+
+**下一步**
+
+- TUI `DesktopPort` 接线（§8.2）：补齐队列动作、曲目元数据与 TUI 侧 `SeekSeq`，替换 `cmd` 临时维护的 seek 序号。
+- M2：桌面通知（切歌 / 播放失败，见 §5），含开关、合并与假服务测试；尚未实现。
+- M3：版本检查（见 §7.2），需先有 Release；`buildVersion` 已可由 ldflags 注入，但检查逻辑尚未实现。
 
 ## 1. 结论速览
 
