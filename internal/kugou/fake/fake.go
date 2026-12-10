@@ -18,6 +18,12 @@ type API struct {
 	Songs []kugou.Song
 	// PlaylistsData 是 Playlists 返回的固定歌单。
 	PlaylistsData []kugou.Playlist
+
+	// 短信登录：记录最近一次发送与登录参数，便于界面测试断言。
+	SMSCodeErr   error
+	SMSLoginErr  error
+	SMSPhone     string
+	SMSCodeValue string
 }
 
 var _ kugou.MusicAPI = (*API)(nil)
@@ -148,6 +154,33 @@ func (a *API) LoginQRPoll(_ context.Context, _ string) (kugou.LoginState, error)
 		return kugou.LoginState{Status: kugou.LoginOK, Nickname: "示例用户", UserID: "10001"}, nil
 	}
 	return kugou.LoginState{Status: kugou.LoginWaiting}, nil
+}
+
+func (a *API) SMSCode(_ context.Context, phone string) error {
+	if a.SMSCodeErr != nil {
+		return a.SMSCodeErr
+	}
+	if _, err := kugou.NormalizePhone(phone); err != nil {
+		return err
+	}
+	a.SMSPhone = phone
+	return nil
+}
+
+func (a *API) LoginSMS(_ context.Context, phone, code string) (kugou.LoginState, error) {
+	if a.SMSLoginErr != nil {
+		return kugou.LoginState{}, a.SMSLoginErr
+	}
+	if _, err := kugou.NormalizePhone(phone); err != nil {
+		return kugou.LoginState{}, err
+	}
+	if code == "" {
+		return kugou.LoginState{}, kugou.ErrSMSCodeInvalid
+	}
+	a.SMSPhone = phone
+	a.SMSCodeValue = code
+	a.LoggedIn = true
+	return kugou.LoginState{Status: kugou.LoginOK, Nickname: "示例用户", UserID: "10001"}, nil
 }
 
 func (a *API) PersonalFM(_ context.Context, _ kugou.FMMode, _ kugou.FMCursor) (kugou.FMResult, error) {

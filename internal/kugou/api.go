@@ -19,6 +19,10 @@ type MusicAPI interface {
 	LoginQR(ctx context.Context) (QRChallenge, error)                // 取二维码 key/URL
 	LoginQRPoll(ctx context.Context, key string) (LoginState, error) // 轮询状态
 
+	// 短信登录（phase 2）。倒计时由调用方维护；频控/验证码错误用 kugou.Err* 分类。
+	SMSCode(ctx context.Context, phone string) error
+	LoginSMS(ctx context.Context, phone, code string) (LoginState, error)
+
 	// 私人 FM 与播放历史（phase 2）。
 	// PersonalFM 取推荐；反馈与历史上报是写操作，不重试且需要登录。
 	PersonalFM(ctx context.Context, mode FMMode, cursor FMCursor) (FMResult, error)

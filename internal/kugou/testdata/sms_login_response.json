@@ -1,0 +1,10 @@
+{
+  "status": 1,
+  "data": {
+    "token": "FIXTURE-TOKEN",
+    "userid": 777,
+    "vip_type": 6,
+    "vip_token": "FIXTURE-VIP-TOKEN",
+    "t1": "FIXTURE-T1"
+  }
+}

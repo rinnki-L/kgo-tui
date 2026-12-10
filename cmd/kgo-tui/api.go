@@ -69,6 +69,15 @@ func (a *accountAPI) LoginQRPoll(ctx context.Context, key string) (kugou.LoginSt
 	return a.acct.LoginQRPoll(ctx, key)
 }
 
+// SMSCode/LoginSMS 走 Account：登录成功后刷新资料并写入会话文件。
+func (a *accountAPI) SMSCode(ctx context.Context, phone string) error {
+	return a.acct.SMSCode(ctx, phone)
+}
+
+func (a *accountAPI) LoginSMS(ctx context.Context, phone, code string) (kugou.LoginState, error) {
+	return a.acct.LoginSMS(ctx, phone, code)
+}
+
 func (a *accountAPI) PersonalFM(ctx context.Context, mode kugou.FMMode, cursor kugou.FMCursor) (kugou.FMResult, error) {
 	return a.client.PersonalFM(ctx, mode, cursor)
 }
