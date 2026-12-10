@@ -1,0 +1,19 @@
+# 构建产物
+/kgo-tui
+/cmd/kgo-tui/kgo-tui
+*.exe
+*.test
+*.out
+/dist/
+
+# 测试与 profiling
+coverage.*
+*.prof
+*.mem
+*.pprof
+
+# 编辑器与系统
+.idea/
+.vscode/
+.DS_Store
+*~
