@@ -1,0 +1,76 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "page": 1,
+    "pagesize": 30,
+    "total": 45,
+    "correctiontip": "",
+    "correctiontype": 0,
+    "lists": [
+      {
+        "Audioid": 101,
+        "MixSongID": 2001,
+        "AlbumAudioId": 2001,
+        "AlbumID": 3001,
+        "AlbumName": "示例专辑",
+        "SongName": "夜色落在窗台",
+        "OriSongName": "夜色落在窗台",
+        "Suffix": "",
+        "Singers": [
+          {
+            "id": 501,
+            "name": "示例歌手"
+          },
+          {
+            "id": 502,
+            "name": "合作歌手"
+          }
+        ],
+        "SingerName": "示例歌手、合作歌手",
+        "Duration": 215,
+        "FileHash": "0123456789abcdef0123456789abcdef",
+        "FileSize": 3440000,
+        "HQFileHash": "1123456789abcdef0123456789abcdef",
+        "HQFileSize": 8600000,
+        "SQFileHash": "2123456789abcdef0123456789abcdef",
+        "SQFileSize": 26000000,
+        "ResFileHash": "",
+        "ResFileSize": 0,
+        "Image": "https://imge.kugou.com/stdmusic/{size}/示例封面一.jpg",
+        "Privilege": 0,
+        "PayType": 0,
+        "Grp": []
+      },
+      {
+        "Audioid": 102,
+        "MixSongID": 2002,
+        "AlbumID": 3002,
+        "AlbumName": "另一张专辑",
+        "SongName": "风轻轻吹",
+        "OriSongName": "风轻轻吹",
+        "Suffix": "",
+        "Singers": [
+          {
+            "id": 503,
+            "name": "示例歌手"
+          }
+        ],
+        "SingerName": "示例歌手",
+        "Duration": 182,
+        "FileHash": "3123456789abcdef0123456789abcdef",
+        "FileSize": 2910000,
+        "HQFileHash": "",
+        "HQFileSize": 0,
+        "SQFileHash": "",
+        "SQFileSize": 0,
+        "ResFileHash": "",
+        "ResFileSize": 0,
+        "Image": "https://imge.kugou.com/stdmusic/{size}/示例封面二.jpg",
+        "Privilege": 8,
+        "PayType": 0,
+        "Grp": []
+      }
+    ]
+  }
+}

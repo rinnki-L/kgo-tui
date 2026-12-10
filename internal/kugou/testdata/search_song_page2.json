@@ -1,0 +1,37 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "page": 2,
+    "pagesize": 30,
+    "total": 45,
+    "lists": [
+      {
+        "Audioid": 103,
+        "MixSongID": 2003,
+        "AlbumID": 3003,
+        "AlbumName": "另一张专辑",
+        "SongName": "灯火",
+        "OriSongName": "灯火",
+        "Suffix": "",
+        "Singers": [
+          {
+            "id": 503,
+            "name": "示例歌手"
+          }
+        ],
+        "SingerName": "示例歌手",
+        "Duration": 120,
+        "FileHash": "4123456789abcdef0123456789abcdef",
+        "FileSize": 1920000,
+        "HQFileHash": "",
+        "HQFileSize": 0,
+        "SQFileHash": "",
+        "SQFileSize": 0,
+        "Image": "https://imge.kugou.com/stdmusic/{size}/示例封面三.jpg",
+        "Privilege": 0,
+        "Grp": []
+      }
+    ]
+  }
+}

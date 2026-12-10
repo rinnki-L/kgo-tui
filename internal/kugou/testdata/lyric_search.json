@@ -1,0 +1,25 @@
+{
+  "status": 200,
+  "errcode": 200,
+  "keyword": "示例夜曲",
+  "candidates": [
+    {
+      "id": "9001",
+      "accesskey": "fixture-accesskey",
+      "krctype": 1,
+      "contenttype": 0,
+      "duration": 215000,
+      "transuid": "",
+      "transname": ""
+    },
+    {
+      "id": "9002",
+      "accesskey": "fixture-accesskey",
+      "krctype": 0,
+      "contenttype": 1,
+      "duration": 215000,
+      "transuid": "9100",
+      "transname": "翻译"
+    }
+  ]
+}

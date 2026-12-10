@@ -1,0 +1,31 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "page": 1,
+    "pagesize": 30,
+    "total": 32,
+    "lists": [
+      {
+        "specialid": 5001,
+        "gid": "gcid_3z_example_5001",
+        "specialname": "深夜华语",
+        "nickname": "示例用户",
+        "img": "https://imge.kugou.com/soft/collection/{size}/示例歌单.jpg",
+        "song_count": 28,
+        "collect_count": 12034,
+        "play_count": "98765"
+      },
+      {
+        "specialid": 5002,
+        "gid": "gcid_3z_example_5002",
+        "specialname": "通勤轻音乐",
+        "nickname": "另一个用户",
+        "img": "https://imge.kugou.com/soft/collection/{size}/示例歌单二.jpg",
+        "song_count": 40,
+        "collect_count": 998,
+        "play_count": "1200"
+      }
+    ]
+  }
+}

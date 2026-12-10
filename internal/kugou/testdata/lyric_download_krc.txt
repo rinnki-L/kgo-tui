@@ -1,0 +1,9 @@
+[ti:示例夜曲]
+[ar:示例歌手]
+[al:示例专辑]
+[id:$00000000]
+[total:9000]
+[language:eyJjb250ZW50IjpbeyJ0eXBlIjowLCJseXJpY0NvbnRlbnQiOltbInllIiwic2UiXSxbImZlbmciLCJxaW5nIl0sWyJkZW5nIiwiaHVvIl1dfSx7InR5cGUiOjEsImx5cmljQ29udGVudCI6W1si5aSc6ImyIl0sWyLlvq7po44iXSxbIueBr+eBqyJdXX1dfQ==]
+[1000,3000]<0,500,0>夜<500,500,0>色<1000,500,0>落<1500,500,0>在<2000,500,0>窗<2500,500,0>台
+[4000,2500]<0,600,0>风<600,600,0>轻<1200,600,0>轻<1800,700,0>吹
+[7000,2000]<0,1000,0>灯<1000,1000,0>火

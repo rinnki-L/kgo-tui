@@ -1,0 +1,80 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "creation_date": "20261210",
+    "sub_title": "根据你的口味生成",
+    "song_list_size": 3,
+    "song_list": [
+      {
+        "hash": "0123456789abcdef0123456789abcdef",
+        "album_id": "3001",
+        "album_audio_id": "2001",
+        "mixsongid": 2001,
+        "songid": 101,
+        "songname": "夜色落在窗台",
+        "ori_audio_name": "夜色落在窗台",
+        "author_name": "示例歌手",
+        "singerinfo": [
+          {
+            "id": 501,
+            "name": "示例歌手"
+          }
+        ],
+        "album_name": "示例专辑",
+        "time_length": 215000,
+        "sizable_cover": "https://imge.kugou.com/stdmusic/{size}/示例封面一.jpg",
+        "hash_320": "1123456789abcdef0123456789abcdef",
+        "filesize_320": 8600000,
+        "hash_flac": "2123456789abcdef0123456789abcdef",
+        "filesize_flac": 26000000,
+        "hash_192": "",
+        "privilege": 0,
+        "is_original": 1,
+        "pay_type": 0
+      },
+      {
+        "hash": "3123456789abcdef0123456789abcdef",
+        "album_id": "3002",
+        "album_audio_id": "2002",
+        "mixsongid": 2002,
+        "songid": 102,
+        "songname": "风轻轻吹",
+        "ori_audio_name": "风轻轻吹",
+        "author_name": "示例歌手",
+        "singerinfo": [],
+        "album_name": "另一张专辑",
+        "time_length": "182",
+        "sizable_cover": "https://imge.kugou.com/stdmusic/{size}/示例封面二.jpg",
+        "hash_320": "",
+        "filesize_320": 0,
+        "hash_flac": "",
+        "pay_type": 0,
+        "privilege": 8
+      },
+      {
+        "hash": "4123456789abcdef0123456789abcdef",
+        "album_id": "3003",
+        "album_audio_id": "2003",
+        "mixsongid": 2003,
+        "songname": "灯火",
+        "ori_audio_name": "灯火",
+        "author_name": "另一歌手",
+        "singerinfo": [
+          {
+            "id": 504,
+            "name": "另一歌手"
+          }
+        ],
+        "album_name": "另一张专辑",
+        "time_length": 120000,
+        "sizable_cover": "",
+        "album_sizable_cover": "https://imge.kugou.com/stdmusic/{size}/示例封面三.jpg",
+        "hash_320": "",
+        "hash_flac": "",
+        "hash_192": "5123456789abcdef0123456789abcdef",
+        "privilege": 0
+      }
+    ]
+  }
+}
