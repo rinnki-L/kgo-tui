@@ -43,6 +43,9 @@ type Engine struct {
 	posNs    atomic.Int64
 	bufferNs atomic.Int64
 
+	// eq 是当前均衡器快照；播放 goroutine 每块加载一次，SetEqualizer 只换指针。
+	eq atomic.Pointer[eqSettings]
+
 	mu       sync.Mutex
 	status   Status
 	err      error
@@ -113,6 +116,8 @@ func NewEngine(sink audio.Sink, opts ...Option) (*Engine, error) {
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	e.volume.Store(math.Float64bits(0.6))
+	flat := normalizeEQ(nil)
+	e.eq.Store(&flat)
 	e.spectrum.bars = make([]float32, SpectrumBars)
 	e.analyzer = newAnalyzer(sink.Format().SampleRate)
 	e.wg.Add(1)
@@ -141,6 +146,8 @@ type playSession struct {
 	baseNs    int64
 	played    int64
 	seekStart time.Duration // MP3 重连后帧起点的估算时刻
+	eq        eqProcessor   // 本会话的均衡器状态与系数
+	eqLast    *eqSettings   // 上一次加载的均衡器快照
 }
 
 type controlMsg struct {
@@ -217,6 +224,8 @@ func (e *Engine) Load(ctx context.Context, src kugou.AudioSource) error {
 		}
 	}
 	s.resample = beep.Resample(3, format.SampleRate, beep.SampleRate(e.sink.Format().SampleRate), decoder)
+	s.eqLast = e.eq.Load()
+	s.eq.init(float64(e.sink.Format().SampleRate), s.eqLast)
 
 	e.mu.Lock()
 	if e.closed {
@@ -584,6 +593,7 @@ func (e *Engine) applyCtrl(s *playSession, m controlMsg) {
 
 // writeChunk 应用音量、推频谱采样、写设备并推进位置。
 func (e *Engine) writeChunk(s *playSession, raw [][2]float64, inter, mono []float32, sinkRate beep.SampleRate) error {
+	e.applyEqualizer(s, raw)
 	channels := e.sink.Format().Channels
 	vol := math.Float64frombits(e.volume.Load())
 	for i, fr := range raw {
