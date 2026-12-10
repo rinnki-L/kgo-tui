@@ -253,3 +253,90 @@ func TestConcurrentAdd(t *testing.T) {
 		seen[e.Hash] = true
 	}
 }
+
+func TestPathForUser(t *testing.T) {
+	base := t.TempDir()
+	cases := []struct {
+		userID string
+		want   string
+	}{
+		{"", filepath.Join(base, "history-anonymous.json")},
+		{"1001", filepath.Join(base, "history-1001.json")},
+		{"../../etc/passwd", filepath.Join(base, "history-etc_passwd.json")},
+		{"a b", filepath.Join(base, "history-a_b.json")},
+	}
+	for _, tc := range cases {
+		if got := PathForUser(base, tc.userID); got != tc.want {
+			t.Errorf("PathForUser(%q) = %q, want %q", tc.userID, got, tc.want)
+		}
+	}
+}
+
+func TestDefaultPathForUsesXDGDataDir(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", base)
+	if got, want := DefaultPathFor(""), filepath.Join(base, "kgo-tui", "history-anonymous.json"); got != want {
+		t.Fatalf("DefaultPathFor(\"\") = %q, want %q", got, want)
+	}
+	if got, want := DefaultPathFor("1001"), filepath.Join(base, "kgo-tui", "history-1001.json"); got != want {
+		t.Fatalf("DefaultPathFor(1001) = %q, want %q", got, want)
+	}
+}
+
+func TestUserStoreIsolatesAccounts(t *testing.T) {
+	dir := t.TempDir()
+	store := NewUserStoreAt(dir)
+	if err := store.Add("1001", Entry{Hash: "a", Title: "甲的歌"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add("1002", Entry{Hash: "b", Title: "乙的歌"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add("", Entry{Hash: "c", Title: "匿名"}); err != nil {
+		t.Fatal(err)
+	}
+
+	one, err := store.Load("1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(one) != 1 || one[0].Title != "甲的歌" {
+		t.Fatalf("账号 1001 历史 = %+v", one)
+	}
+	two, err := store.Load("1002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(two) != 1 || two[0].Title != "乙的歌" {
+		t.Fatalf("账号 1002 历史 = %+v", two)
+	}
+	anon, err := store.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(anon) != 1 || anon[0].Title != "匿名" {
+		t.Fatalf("anonymous 历史 = %+v", anon)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "history-1001.json")); err != nil {
+		t.Fatalf("账号 1001 文件不存在: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "history-anonymous.json")); err != nil {
+		t.Fatalf("anonymous 文件不存在: %v", err)
+	}
+}
+
+func TestUserStoreClearOneAccountKeepsOthers(t *testing.T) {
+	dir := t.TempDir()
+	store := NewUserStoreAt(dir)
+	_ = store.Add("1001", Entry{Hash: "a"})
+	_ = store.Add("1002", Entry{Hash: "b"})
+	if err := store.Clear("1001"); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := store.Load("1001"); len(entries) != 0 {
+		t.Fatalf("清空后账号 1001 仍有 %d 条", len(entries))
+	}
+	if entries, _ := store.Load("1002"); len(entries) != 1 {
+		t.Fatalf("清空账号 1001 影响了账号 1002: %+v", entries)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,27 +40,138 @@ type Store struct {
 	mu sync.Mutex // 保护 Load/Add/Clear 的读-改-写序列
 }
 
-// DefaultPath 返回默认历史文件路径：<XDG 数据目录>/kgo-tui/history.json。
-// XDG 变量的解析与项目其余部分保持一致（见 config.Resolve）。
-func DefaultPath() string {
+// anonymousID 是未登录时使用的历史文件标识。
+const anonymousID = "anonymous"
+
+// dataDir 返回 XDG 数据目录下的 kgo-tui 目录；解析失败时尽量退回 XDG 变量。
+func dataDir() string {
 	if p, err := config.Resolve(); err == nil {
-		return filepath.Join(p.DataDir, "history.json")
+		return p.DataDir
 	}
-	// 取不到主目录时尽量退回 XDG 变量，最后才用相对路径。
 	if v := os.Getenv("XDG_DATA_HOME"); v != "" && filepath.IsAbs(v) {
-		return filepath.Join(v, "kgo-tui", "history.json")
+		return filepath.Join(v, "kgo-tui")
 	}
-	return filepath.Join("kgo-tui", "history.json")
+	return filepath.Join("kgo-tui")
 }
 
-// New 使用默认路径创建 Store。
+// DefaultPath 返回旧版单文件历史路径：<XDG 数据目录>/kgo-tui/history.json。
+// 运行时按账号隔离请使用 DefaultPathFor / UserStore；保留这个函数是为了兼容
+// 已有测试与旧文件。
+func DefaultPath() string {
+	return filepath.Join(dataDir(), "history.json")
+}
+
+// DefaultPathFor 返回指定账号的历史文件路径：
+// <XDG 数据目录>/kgo-tui/history-<userid>.json；空 userID 使用 anonymous。
+func DefaultPathFor(userID string) string {
+	return PathForUser(dataDir(), userID)
+}
+
+// PathForUser 在给定数据目录下返回指定账号的历史文件路径。
+func PathForUser(dir, userID string) string {
+	return filepath.Join(dir, "history-"+userFileID(userID)+".json")
+}
+
+// userFileID 把账号 ID 规范成安全的文件名片段：只保留字母、数字、'-' 与 '_'，
+// 其余字符替换为 '_'，避免路径分隔符或控制字符进入路径。
+func userFileID(userID string) string {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return anonymousID
+	}
+	var b strings.Builder
+	b.Grow(len(userID))
+	lastUnderscore := false
+	for _, r := range userID {
+		safe := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_'
+		if safe {
+			b.WriteRune(r)
+			lastUnderscore = false
+			continue
+		}
+		if !lastUnderscore {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	id := strings.Trim(b.String(), "_")
+	if id == "" {
+		return anonymousID
+	}
+	return id
+}
+
+// New 使用默认（旧版单文件）路径创建 Store。
 func New() *Store {
 	return NewAt(DefaultPath())
+}
+
+// NewForUser 使用默认数据目录下指定账号的历史文件创建 Store。
+func NewForUser(userID string) *Store {
+	return NewAt(DefaultPathFor(userID))
 }
 
 // NewAt 使用指定路径创建 Store，便于测试与自定义数据目录。
 func NewAt(path string) *Store {
 	return &Store{Path: path}
+}
+
+// UserStore 按账号定位历史文件，并对同一个文件复用同一个 Store，
+// 让读-改-写序列在账号切换期间仍然串行。零值时使用默认 XDG 数据目录。
+type UserStore struct {
+	Dir string // 数据目录，通常为 <XDG 数据目录>/kgo-tui
+
+	mu     sync.Mutex
+	stores map[string]*Store
+}
+
+// NewUserStore 使用默认 XDG 数据目录创建 UserStore。
+func NewUserStore() *UserStore {
+	return NewUserStoreAt(dataDir())
+}
+
+// NewUserStoreAt 在指定数据目录创建 UserStore，便于测试与自定义路径。
+func NewUserStoreAt(dir string) *UserStore {
+	return &UserStore{Dir: dir, stores: map[string]*Store{}}
+}
+
+// Path 返回指定账号的历史文件路径；空 userID 表示未登录。
+func (s *UserStore) Path(userID string) string {
+	dir := s.Dir
+	if dir == "" {
+		dir = dataDir()
+	}
+	return PathForUser(dir, userID)
+}
+
+func (s *UserStore) store(userID string) *Store {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stores == nil {
+		s.stores = map[string]*Store{}
+	}
+	path := s.Path(userID)
+	if st, ok := s.stores[path]; ok {
+		return st
+	}
+	st := NewAt(path)
+	s.stores[path] = st
+	return st
+}
+
+// Load 读取指定账号的历史；空 userID 使用 anonymous 文件。
+func (s *UserStore) Load(userID string) ([]Entry, error) {
+	return s.store(userID).Load()
+}
+
+// Add 向指定账号的历史记录一次起播。
+func (s *UserStore) Add(userID string, entry Entry) error {
+	return s.store(userID).Add(entry)
+}
+
+// Clear 清空指定账号的历史文件。
+func (s *UserStore) Clear(userID string) error {
+	return s.store(userID).Clear()
 }
 
 // Load 读取历史。文件不存在时返回空列表且无错误；文件损坏时返回空列表和一条
