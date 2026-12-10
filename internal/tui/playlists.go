@@ -134,10 +134,14 @@ func (m *Model) pageEntryCmd() tea.Cmd {
 	case PageExplore:
 		return m.exploreEntryCmd()
 	case PageAccount:
-		if m.api == nil || m.profile.loaded || m.profile.loading || m.auth == authLoggedOut {
-			return nil
+		var cmds []tea.Cmd
+		if m.accountsStore != nil && !m.accounts.loaded && !m.accounts.loading {
+			cmds = append(cmds, m.reloadAccounts())
 		}
-		return m.reloadProfile()
+		if m.api != nil && !m.profile.loaded && !m.profile.loading && m.auth != authLoggedOut {
+			cmds = append(cmds, m.reloadProfile())
+		}
+		return tea.Batch(cmds...)
 	}
 	return nil
 }

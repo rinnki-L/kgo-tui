@@ -378,6 +378,9 @@ func (m Model) accountScene(innerW, innerH int) accountScene {
 	if m.qr.active {
 		return m.accountQRScene(innerW, innerH)
 	}
+	if m.accountsStore != nil {
+		return m.accountHubScene(innerW, innerH)
+	}
 	u := m.profile.user
 	if m.auth == authLoggedIn || u.Nickname != "" || u.UserID != "" {
 		return m.accountProfileScene(innerW, innerH)
@@ -389,11 +392,134 @@ func (m Model) accountScene(innerW, innerH int) accountScene {
 		"扫码后可加载资料、每日推荐、歌单与收藏",
 		"",
 		m.styles.Text.Render("F5 扫码登录"),
-		m.styles.Muted.Render("F6 短信登录（phase 2，暂未开放）"),
+		m.styles.Text.Render("F6 短信登录"),
 		"",
 		m.styles.Muted.Render("h 播放历史（本地记录，登录后可回放）"),
 		m.styles.Faint.Render("1–8 切页 · ? 查看键位"),
 	}}
+}
+
+// accountHubScene 是多账号账号页：资料摘要 + 已保存账号列表 + 操作提示。
+// 列表只展示展示用元数据，不读取或打印任何 token。
+func (m Model) accountHubScene(innerW, innerH int) accountScene {
+	sc := accountScene{avatarRow: -1}
+	var lines []string
+	u := m.profile.user
+	if m.auth == authLoggedIn || u.UserID != "" || u.Nickname != "" {
+		head := "● 已登录 · " + displayNickname(u)
+		lines = append(lines, m.styles.Playing.Render(truncateText(head, max(1, innerW))))
+		meta := "ID " + fallback(u.UserID, "—")
+		if m.profile.loading {
+			meta += " · 正在刷新资料…"
+		}
+		lines = append(lines, m.styles.Muted.Render(truncateText(meta, max(1, innerW))))
+	} else {
+		lines = append(lines, m.styles.Warning.Render("○ 未登录"))
+	}
+	lines = append(lines, "")
+
+	switch {
+	case m.accounts.loading && !m.accounts.loaded:
+		lines = append(lines, m.styles.Faint.Render("正在读取已保存账号…"))
+	case m.accounts.err != nil:
+		lines = append(lines, m.styles.Error.Render(truncateText("读取账号列表失败："+errReason(m.accounts.err), max(1, innerW))))
+		lines = append(lines, m.styles.Muted.Render("按 r 重试 · n 扫码新增 · F6 短信登录"))
+	case len(m.accounts.items) == 0:
+		lines = append(lines, m.styles.AccentBold.Render("暂无已保存账号"))
+		lines = append(lines, m.styles.Text.Render("n 扫码新增 · F6 短信登录"))
+		lines = append(lines, m.styles.Faint.Render("登录成功后账号会保存在本机"))
+	default:
+		lines = append(lines, m.styles.AccentBold.Render("已保存账号（↑/↓ 选择）"))
+		lines = append(lines, m.accountRows(innerW, innerH-len(lines)-4)...)
+	}
+
+	lines = append(lines, "")
+	actions := []string{
+		"Enter 切换 · d 删除 · n 扫码新增",
+		"F6 短信登录 · F5 重新扫码 · F9/L 退出登录",
+		"r 刷新 · h 播放历史 · ? 键位",
+	}
+	lines = append(lines, m.styles.Faint.Render(strings.Repeat("─", clampInt(innerW-14, 10, 32))))
+	for _, a := range actions {
+		lines = append(lines, m.styles.Muted.Render(truncateText(a, max(1, innerW))))
+	}
+	if len(lines) > innerH {
+		lines = lines[:innerH]
+		lines[len(lines)-1] = m.styles.Faint.Render(truncateText("… 放大终端查看完整账号列表", max(1, innerW)))
+	}
+	sc.lines = lines
+	return sc
+}
+
+// accountRows 逐项渲染账号列表。紧凑终端每项两行，宽屏每项一行，选中 = ▸ + 背景。
+func (m Model) accountRows(innerW, innerH int) []string {
+	if len(m.accounts.items) == 0 {
+		return nil
+	}
+	compact := innerW < 64
+	rowH := 1
+	if compact {
+		rowH = 2
+	}
+	maxRows := innerH / rowH
+	if maxRows < 1 {
+		maxRows = 1
+	}
+	total := len(m.accounts.items)
+	start := 0
+	sel := m.accountSelection()
+	if sel >= maxRows {
+		start = sel - maxRows + 1
+	}
+	if start+maxRows > total {
+		start = max(0, total-maxRows)
+	}
+	out := make([]string, 0, maxRows*rowH)
+	for i := 0; i < maxRows; i++ {
+		idx := start + i
+		if idx >= total {
+			break
+		}
+		item := m.accounts.items[idx]
+		selected := idx == sel
+		marker := "  "
+		if selected {
+			marker = "▸ "
+		}
+		name := displayAccountName(item)
+		active := ""
+		if item.UserID == m.accounts.active {
+			active = " ●当前"
+		}
+		source := fallback(strings.TrimSpace(item.PhoneMasked), "扫码登录")
+		when := "—"
+		if !item.LastLoginAt.IsZero() {
+			when = item.LastLoginAt.Local().Format("01-02 15:04")
+		}
+		if compact {
+			line1 := marker + fit(name, max(1, innerW-8)) + active
+			line2 := "   " + fit("ID "+fallback(item.UserID, "—")+" · "+source+" · "+when, max(1, innerW-3))
+			if selected {
+				out = append(out, m.styles.Selection.Render(fit(line1, innerW)), m.styles.Selection.Render(fit(line2, innerW)))
+			} else {
+				out = append(out, m.styles.Text.Render(fit(line1, innerW)), m.styles.Muted.Render(fit(line2, innerW)))
+			}
+			continue
+		}
+		nameW := clampInt(innerW/4, 10, 22)
+		idW := clampInt(innerW/6, 8, 14)
+		srcW := clampInt(innerW/6, 8, 14)
+		timeW := 11
+		line := marker + fit(name, nameW) + " " + fit("ID "+fallback(item.UserID, "—"), idW) + " " +
+			fit(source, srcW) + " " + fit(when, timeW) + active
+		line = fit(line, innerW)
+		if selected {
+			out = append(out, m.styles.Selection.Render(line))
+		} else {
+			out = append(out, m.styles.Muted.Render(line))
+		}
+	}
+	return out
 }
 
 // accountProfileScene 是已登录资料卡：头像、昵称、ID、VIP 与可用操作。

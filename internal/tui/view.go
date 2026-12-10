@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/rinnki-L/kgo-tui/internal/kugou"
 	"github.com/rinnki-L/kgo-tui/internal/player"
 )
 
@@ -489,6 +490,8 @@ func modalButtonLabels(mod Modal) ([2]string, bool) {
 		return [2]string{"取消", "清空"}, true
 	case ModalPlaylistPick:
 		return [2]string{"加入", "取消"}, true
+	case ModalDeleteAccount:
+		return [2]string{"取消", "删除"}, true
 	}
 	return [2]string{}, false
 }
@@ -502,6 +505,8 @@ func (m Model) modalButtonRow(mod Modal) int {
 	case ModalQuit, ModalLogin, ModalClearHistory:
 		return 2
 	case ModalLogout, ModalDeleteSong, ModalPlaylistPick:
+		return 3
+	case ModalDeleteAccount:
 		return 3
 	}
 	return 2
@@ -519,6 +524,10 @@ func (m Model) modalLineCount(mod Modal) int {
 		return 4
 	case ModalClearHistory:
 		return 3
+	case ModalSMS:
+		return 8
+	case ModalDeleteAccount:
+		return 5
 	}
 	return 5
 }
@@ -665,6 +674,22 @@ func (m Model) renderModalBox(mod Modal, w int) string {
 			pad("只影响当前运行记录，不会改动酷狗云端历史", m.stylesForBG(bg)),
 			buttonRow("取消", "清空", mod.Focus == 0),
 		}
+	case ModalDeleteAccount:
+		title = "删除账号"
+		consequence := "该账号的本地会话文件会一并删除，其他账号不受影响"
+		if mod.AccountAct {
+			consequence = "这是当前激活账号：删除后将退出登录并清空仅登录可见数据"
+		}
+		lines = []string{
+			pad("确定删除账号 "+truncateText(mod.Text, max(1, innerW-10))+"？", textBG),
+			pad(truncateText(consequence, max(1, innerW-2)), m.stylesForBG(bg)),
+			pad("", bg),
+			buttonRow("取消", "删除", mod.Focus == 0),
+			pad("Esc 取消 · 删除后需重新扫码或短信登录", m.stylesForBG(bg)),
+		}
+	case ModalSMS:
+		title = "短信登录"
+		lines = m.smsModalLines(innerW, bg, textBG, accentBG, selBG)
 	case ModalPlaylistPick:
 		title = "加入歌单"
 		targets := m.pickerTargets()
@@ -704,9 +729,9 @@ func (m Model) renderModalBox(mod Modal, w int) string {
 			}
 		case PageAccount:
 			lines = []string{
-				pad("F5 扫码/切换账号    r 刷新资料    h 播放历史", textBG),
+				pad("Enter 切换账号    d 删除    n 新增    F5 扫码", textBG),
 				pad("播放历史：Enter 回放    x 清空    Esc 返回", textBG),
-				pad("F9/L 退出登录    F6 短信登录（phase 2）", textBG),
+				pad("F9/L 退出登录    F6 短信登录    n 新增账号", textBG),
 				pad("1–8 切页    ? 帮助", textBG),
 				pad("任意键关闭", m.stylesForBG(bg)),
 			}
@@ -791,6 +816,64 @@ func (m Model) searchModalAuxLines(mod Modal, innerW int, bg, textBG, accentBG, 
 			style = selBG
 		}
 		lines = append(lines, pad("  "+marker+hint, style))
+	}
+	return lines
+}
+
+// smsModalLines 渲染短信登录面板：手机号/验证码输入、脱敏预览、倒计时与错误。
+// 固定 8 行，与 modalLineCount(ModalSMS) 保持一致，避免覆盖层高度跳动。
+func (m Model) smsModalLines(innerW int, bg, textBG, accentBG, selBG lipgloss.Style) []string {
+	pad := func(s string, style lipgloss.Style) string {
+		return style.Render(padRight(s, innerW))
+	}
+	inputLine := func(value string) string {
+		s := "  " + value + "▏"
+		return selBG.Render(padRight(s, innerW))
+	}
+	lines := make([]string, 0, 8)
+	if m.sms.step == 0 {
+		lines = append(lines,
+			pad("手机号（11 位数字）", accentBG),
+			inputLine(m.sms.phone),
+		)
+		note := "输入 11 位数字 · +86/空格/短横线会自动清理"
+		if phone, err := kugou.NormalizePhone(m.sms.phone); err == nil {
+			note = "脱敏预览 " + kugou.MaskPhone(phone) + " · 发送后界面只显示掩码"
+		}
+		lines = append(lines, pad(note, m.stylesForBG(bg)))
+		if m.sms.remain > 0 {
+			lines = append(lines, pad(fmt.Sprintf("请等待 %d 秒后再重新发送", m.sms.remain), m.stylesForBG(bg)))
+		} else {
+			lines = append(lines, pad("验证码发送后 60 秒内不可重复获取", m.stylesForBG(bg)))
+		}
+	} else {
+		lines = append(lines,
+			pad("验证码（6 位数字）", accentBG),
+			inputLine(m.sms.code),
+			pad("已发送至 "+kugou.MaskPhone(m.sms.phone), m.stylesForBG(bg)),
+		)
+		if m.sms.remain > 0 {
+			lines = append(lines, pad(fmt.Sprintf("%d 秒后可重新获取验证码", m.sms.remain), m.stylesForBG(bg)))
+		} else {
+			lines = append(lines, pad("可重新获取验证码 · 按 s 重发", m.stylesForBG(bg)))
+		}
+	}
+	if m.sms.sending {
+		lines = append(lines, pad("正在发送验证码…", m.stylesForBG(bg)))
+	} else if m.sms.logging {
+		lines = append(lines, pad("正在登录…", m.stylesForBG(bg)))
+	} else if m.sms.errText != "" {
+		lines = append(lines, pad(m.sms.errText, bg.Foreground(m.theme.Error)))
+	} else {
+		lines = append(lines, pad("", bg))
+	}
+	lines = append(lines, pad("", bg))
+	if m.sms.step == 0 {
+		lines = append(lines, pad("Enter 发送验证码 · Esc 取消", m.stylesForBG(bg)))
+		lines = append(lines, pad("F6 打开 · 成功后自动刷新资料与页面数据", m.stylesForBG(bg)))
+	} else {
+		lines = append(lines, pad("Enter 登录 · s 重发 · Esc 取消", m.stylesForBG(bg)))
+		lines = append(lines, pad("验证码错误或过期时可重新获取", m.stylesForBG(bg)))
 	}
 	return lines
 }

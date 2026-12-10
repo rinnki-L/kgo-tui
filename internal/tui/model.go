@@ -92,6 +92,8 @@ const (
 	ModalDeleteSong
 	ModalPlaylistPick
 	ModalClearHistory
+	ModalDeleteAccount
+	ModalSMS
 )
 
 // Modal 是模态栈中的一项。搜索窗在壳层内维护输入缓冲与焦点。
@@ -105,6 +107,10 @@ type Modal struct {
 	Hash   string     // 歌单目标曲目 Hash，用于确认时定位
 	Picker int        // 歌单选择弹窗的当前项
 	Song   kugou.Song // 队列页加入歌单时的来源曲目（Index 不适用）
+
+	// 多账号：删除账号确认的目标 userid 与是否当前激活。
+	UserID     string
+	AccountAct bool
 
 	// 搜索窗增强：防抖代次、建议与热搜选中项；-1 表示未手动选中。
 	HintGen uint64
@@ -346,6 +352,15 @@ type Model struct {
 	qrGen       uint64
 	qrExportDir string
 
+	// 多账号与短信登录。accountsStore 为 nil 时账号页保持 v1 单账号布局。
+	accountsStore   AccountStore
+	accountSwitcher AccountSwitcher
+	smsAPI          SMSLoginAPI
+	accounts        accountsState
+	accountGen      uint64
+	sms             smsState
+	smsGen          uint64
+
 	// 设置页：偏好值、存储与行光标。
 	settings        config.Settings
 	settingsStore   SettingsStore
@@ -444,9 +459,12 @@ func New(pb player.Playback, opts ...Option) Model {
 
 // Init 只返回首个数据请求命令；不发起同步 IO，未注入 API 时无动作。
 func (m Model) Init() tea.Cmd {
-	cmds := make([]tea.Cmd, 0, 2)
+	cmds := make([]tea.Cmd, 0, 3)
 	if m.api != nil {
 		cmds = append(cmds, dailyCmd(m.api, m.dailyGen))
+	}
+	if m.accountsStore != nil {
+		cmds = append(cmds, accountsCmd(m.accountsStore, m.accountGen))
 	}
 	if cmd := m.noticeTickCmd(); cmd != nil {
 		cmds = append(cmds, cmd)

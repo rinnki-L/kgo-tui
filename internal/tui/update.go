@@ -192,6 +192,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.onLogoutMsg(msg)
 		return m, nil
 
+	case accountsMsg:
+		m.onAccountsMsg(msg)
+		return m, nil
+
+	case accountSwitchMsg:
+		return m, m.onAccountSwitchMsg(msg)
+
+	case accountRemoveMsg:
+		return m, m.onAccountRemoveMsg(msg)
+
+	case smsSendMsg:
+		return m, m.onSMSSendMsg(msg)
+
+	case smsLoginMsg:
+		return m, m.onSMSLoginMsg(msg)
+
+	case smsTickMsg:
+		return m, m.onSMSTickMsg(msg)
+
 	case settingsSavedMsg:
 		return m, m.onSettingsSavedMsg(msg)
 
@@ -248,6 +267,30 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.page == PageAccount && m.historyOpen {
 		if cmd, handled := m.handleHistoryKey(k); handled {
 			return m, cmd
+		}
+	}
+	if m.page == PageAccount && !m.historyOpen && k == "h" && !m.qr.active && m.focus == FocusContent {
+		m.openHistory()
+		return m, nil
+	}
+
+	// 账号页多账号列表：方向键选择、Enter 切换、d 删除、n 新增。
+	if m.accountSectionVisible() && m.focus == FocusContent {
+		switch k {
+		case "up", "k":
+			m.moveAccountSelection(-1)
+			return m, nil
+		case "down", "j":
+			m.moveAccountSelection(1)
+			return m, nil
+		case "enter":
+			return m, m.activateSelectedAccount()
+		case "d", "delete":
+			m.requestRemoveAccount()
+			return m, nil
+		case "n":
+			m.status = "新增账号：扫码成功后会加入账号列表 · F6 改用短信"
+			return m, m.startQR()
 		}
 	}
 	if m.page == PageAccount && !m.historyOpen && k == "h" && !m.qr.active && m.focus == FocusContent {
@@ -422,14 +465,20 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.settingsEnterStatus()
 			return m, nil
 		case PageAccount:
+			var cmds []tea.Cmd
+			if m.accountsStore != nil {
+				cmds = append(cmds, m.reloadAccounts())
+			}
 			if m.auth == authLoggedIn {
 				// r 同时重试加载失败的头像；已加载成功的图保留，避免闪烁。
 				if m.avatar.err != nil {
 					m.clearAvatar()
 				}
-				return m, m.reloadProfile()
+				cmds = append(cmds, m.reloadProfile())
+			} else if !m.accountSectionVisible() {
+				cmds = append(cmds, m.startQR())
 			}
-			return m, m.startQR()
+			return m, tea.Batch(cmds...)
 		}
 		m.status = "当前页没有可刷新的数据 · 按 ? 查看键位"
 		return m, nil
@@ -530,7 +579,15 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.startQR()
 	case "f6":
-		m.status = "短信登录暂未开放（phase 2）"
+		if m.qr.active {
+			m.cancelQR()
+		}
+		m.switchPage(PageAccount)
+		m.focus = FocusContent
+		m.openSMSLogin()
+		if m.accountsStore != nil && !m.accounts.loaded {
+			return m, m.reloadAccounts()
+		}
 		return m, nil
 	case "f9", "L":
 		m.requestLogout()
@@ -694,6 +751,26 @@ func (m Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.modals = m.modals[:len(m.modals)-1]
 			m.status = "已取消删除"
 		}
+
+	case ModalDeleteAccount:
+		switch k {
+		case "y", "Y":
+			return m, m.confirmRemoveAccount(*top)
+		case "n", "N", "esc", "q":
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消删除账号"
+		case "tab", "left", "right", "shift+tab":
+			top.Focus ^= 1
+		case "enter":
+			if top.Focus == 1 {
+				return m, m.confirmRemoveAccount(*top)
+			}
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消删除账号"
+		}
+
+	case ModalSMS:
+		return m, m.handleSMSKey(msg)
 
 	case ModalClearHistory:
 		switch k {
@@ -1160,6 +1237,12 @@ func (m *Model) activateTopModal(button int) tea.Cmd {
 			m.modals = m.modals[:len(m.modals)-1]
 			m.status = "已取消清空播放历史"
 		}
+	case ModalDeleteAccount:
+		if button == 1 {
+			return m.confirmRemoveAccount(mod)
+		}
+		m.modals = m.modals[:len(m.modals)-1]
+		m.status = "已取消删除账号"
 	case ModalPlaylistPick:
 		if button == 1 {
 			m.modals = m.modals[:len(m.modals)-1]

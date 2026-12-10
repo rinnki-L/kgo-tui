@@ -119,11 +119,14 @@ type app struct {
 	Playback player.Playback
 	API      kugou.MusicAPI
 	Account  *kugou.Account
-	Cache    *imagecache.Cache
-	Logger   logSink
-	Store    *settingsStore
-	Desktop  *desktopRuntime
-	Warnings []string
+	// Accounts 是多账号存储（accounts.json），AccountSwitcher 负责切换并重载会话。
+	Accounts        *config.AccountStore
+	AccountSwitcher *accountSwitcher
+	Cache           *imagecache.Cache
+	Logger          logSink
+	Store           *settingsStore
+	Desktop         *desktopRuntime
+	Warnings        []string
 
 	Authenticated bool
 	AudioFallback bool
@@ -178,13 +181,23 @@ func assemble(paths config.Paths, settings config.Settings, deps assembleDeps) *
 	cfg.WebSalt, webSaltOrigin = resolveSalt(deps.Getenv(envWebSalt), buildWebSalt, kugou.DefaultWebSalt)
 	cfg.SignKeySalt, signKeySaltOrigin = resolveSalt(deps.Getenv(envSignKeySalt), buildSignKeySalt, kugou.DefaultSignKeySalt)
 
+	var accountStore *config.AccountStore
+	if paths.AccountsDir != "" {
+		accountStore = paths.AccountStore()
+	}
+	a.Accounts = accountStore
+
 	sessionPath, sessionSource := a.resolveSessionPath()
 	acct, err := deps.NewAccount(cfg, sessionPath)
 	if err != nil {
 		a.warn("构造登录客户端失败，数据层不可用: %v", err)
 	} else {
 		a.Account = acct
-		a.API = &accountAPI{acct: acct, client: acct.Client()}
+		api := newAccountAPI(acct, accountStore, paths.AccountsDir)
+		a.API = api
+		if accountStore != nil {
+			a.AccountSwitcher = newAccountSwitcher(api, accountStore, paths.AccountsDir, acct.Client().Config())
+		}
 		if sessErr := acct.SessionError(); sessErr != nil {
 			a.warn("会话文件损坏，按未登录处理: %v", sessErr)
 		}

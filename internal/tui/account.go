@@ -404,18 +404,11 @@ func (m *Model) onQRPollMsg(msg qrPollMsg) tea.Cmd {
 	case kugou.LoginOK:
 		m.qrGen++ // 作废可能已排队的轮询
 		m.qr = qrState{}
-		m.auth = authLoggedIn
-		m.profile.loaded = false
-		m.profile.user = kugou.User{} // 切换账号时不要短暂显示上一个账号的资料
-		m.profile.err = nil
-		m.clearAvatar()
-		m.playlistsLoaded = false
-		m.status = "登录成功 · 正在刷新资料与每日推荐…"
-		return tea.Batch(
-			m.reloadProfile(),
-			m.reloadDaily(),
-			m.reloadPlaylists(),
-		)
+		cmds := m.resetForNewLogin("登录成功 · 正在刷新资料与每日推荐…")
+		if m.accountsStore != nil {
+			cmds = append(cmds, m.reloadAccounts())
+		}
+		return tea.Batch(cmds...)
 	case kugou.LoginExpired:
 		m.status = "二维码已过期 · 按 r 刷新 · F5 重新扫码"
 		return nil

@@ -75,6 +75,15 @@ func tuiOptions(a *app) []tui.Option {
 	if a.API != nil {
 		opts = append(opts, tui.WithAPI(a.API))
 	}
+	if a.Accounts != nil {
+		opts = append(opts, tui.WithAccounts(a.Accounts))
+	}
+	if a.AccountSwitcher != nil {
+		opts = append(opts, tui.WithAccountSwitcher(a.AccountSwitcher))
+	}
+	if sms, ok := a.API.(tui.SMSLoginAPI); ok {
+		opts = append(opts, tui.WithSMS(sms))
+	}
 	if a.AudioFallback {
 		opts = append(opts, tui.WithStartupNotice(startupAudioFallback))
 	}
