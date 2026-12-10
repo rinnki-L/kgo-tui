@@ -115,6 +115,7 @@ func TestRegisterDeviceFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("register_dev dfid = %s, uuid = %s, signature = %s", dfid, captured.uuid, captured.sig)
 	if dfid != "dfid-123" {
 		t.Fatalf("dfid = %q", dfid)
 	}

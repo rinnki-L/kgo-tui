@@ -14,12 +14,14 @@ func TestSignatureAndroidGolden(t *testing.T) {
 	}
 	got := SignatureAndroid(params, []byte(`{"q":1}`), "testsalt")
 	want := "6e1b3cb6d03cbd108cd8e62c918a68fd"
+	t.Logf("android body 签名 = %s", got)
 	if got != want {
 		t.Fatalf("android 签名 = %s，期望 %s", got, want)
 	}
 
 	get := Params{{Key: "a", Value: 1}, {Key: "z", Value: 2}}
 	if got, want := SignatureAndroid(get, nil, "testsalt"), "850764070a255ca15c02140f3baaebb6"; got != want {
+		t.Logf("android GET 签名 = %s", got)
 		t.Fatalf("android GET 签名 = %s，期望 %s", got, want)
 	}
 }
@@ -32,6 +34,7 @@ func TestSignatureWebGolden(t *testing.T) {
 	}
 	got := SignatureWeb(params, []byte(`{"body":true}`), "websalt")
 	want := "b8a04ee6453cd8497777b2bf21752781"
+	t.Logf("web 签名 = %s", got)
 	if got != want {
 		t.Fatalf("web 签名 = %s，期望 %s", got, want)
 	}
@@ -39,7 +42,10 @@ func TestSignatureWebGolden(t *testing.T) {
 
 func TestSignatureRegisterGolden(t *testing.T) {
 	params := Params{{Key: "part", Value: 1}, {Key: "platid", Value: 2}}
-	if got, want := SignatureRegister(params, "1014"), "3be0f2ebde7da28161927749ab76ba88"; got != want {
+	got := SignatureRegister(params, "1014")
+	want := "3be0f2ebde7da28161927749ab76ba88"
+	t.Logf("register 签名 = %s", got)
+	if got != want {
 		t.Fatalf("register 签名 = %s，期望 %s", got, want)
 	}
 }
@@ -47,6 +53,7 @@ func TestSignatureRegisterGolden(t *testing.T) {
 func TestSignKeyGolden(t *testing.T) {
 	got := SignKey("ABC", "keysalt", "3116", "mid123", "42")
 	want := "d7be38fec68dfa2c0c19aea0f046e34d"
+	t.Logf("signKey = %s", got)
 	if got != want {
 		t.Fatalf("signKey = %s，期望 %s", got, want)
 	}

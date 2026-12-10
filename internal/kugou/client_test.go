@@ -76,6 +76,7 @@ func TestRequestSnapshot(t *testing.T) {
 		"uuid":       {"-"},
 		"signature":  {"386132e2b5ab6eb28cc2916e3f4d542b"},
 	}
+	t.Logf("请求快照 query = %s", got.URL.RawQuery)
 	if got.URL.RawQuery != want.Encode() {
 		t.Fatalf("查询串快照:\n got %s\nwant %s", got.URL.RawQuery, want.Encode())
 	}
@@ -320,8 +321,10 @@ func TestEncryptKeyAndMissingSalt(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if want := SignKey("ABC", "keysalt", "3116", testMid, "42"); key != want {
-		t.Fatalf("encryptKey = %q，期望 %q", key, want)
+	wantKey := SignKey("ABC", "keysalt", "3116", testMid, "42")
+	t.Logf("encryptKey = %s", key)
+	if key != wantKey {
+		t.Fatalf("encryptKey = %q，期望 %q", key, wantKey)
 	}
 
 	c2 := testClient(t, server.URL)
