@@ -45,6 +45,8 @@ type Engine struct {
 
 	// eq 是当前均衡器快照；播放 goroutine 每块加载一次，SetEqualizer 只换指针。
 	eq atomic.Pointer[eqSettings]
+	// crossfeed 是当前交叉馈送快照；默认关闭，SetCrossfeed 只换指针。
+	crossfeed atomic.Pointer[crossfeedSettings]
 
 	mu       sync.Mutex
 	status   Status
@@ -124,6 +126,8 @@ func NewEngine(sink audio.Sink, opts ...Option) (*Engine, error) {
 	e.gapless.Store(true)
 	flat := normalizeEQ(nil)
 	e.eq.Store(&flat)
+	off := normalizeCrossfeed(CrossfeedOff)
+	e.crossfeed.Store(&off)
 	e.spectrum.bars = make([]float32, SpectrumBars)
 	e.analyzer = newAnalyzer(sink.Format().SampleRate)
 	e.wg.Add(1)
@@ -151,9 +155,11 @@ type playSession struct {
 	// 仅 session goroutine 使用。
 	baseNs    int64
 	played    int64
-	seekStart time.Duration // MP3 重连后帧起点的估算时刻
-	eq        eqProcessor   // 本会话的均衡器状态与系数
-	eqLast    *eqSettings   // 上一次加载的均衡器快照
+	seekStart time.Duration      // MP3 重连后帧起点的估算时刻
+	eq        eqProcessor        // 本会话的均衡器状态与系数
+	eqLast    *eqSettings        // 上一次加载的均衡器快照
+	xf        crossfeedProcessor // 本会话的交叉馈送状态
+	xfLast    *crossfeedSettings // 上一次加载的交叉馈送快照
 
 	// prefill 是预备下一首时已解出的第一块 PCM（重采样到设备采样率后）。
 	// 接管后先写出它，避免边界瞬间才开始解码；只由 session goroutine 消费。
@@ -243,6 +249,8 @@ func (e *Engine) Load(ctx context.Context, src kugou.AudioSource) error {
 	s.resample = beep.Resample(3, format.SampleRate, beep.SampleRate(e.sink.Format().SampleRate), decoder)
 	s.eqLast = e.eq.Load()
 	s.eq.init(float64(e.sink.Format().SampleRate), s.eqLast)
+	s.xfLast = e.crossfeed.Load()
+	s.xf.init(float64(e.sink.Format().SampleRate), s.xfLast)
 
 	e.mu.Lock()
 	if e.closed {
@@ -564,6 +572,8 @@ func (e *Engine) SetNext(ctx context.Context, src kugou.AudioSource) (err error)
 	s.resample = beep.Resample(3, format.SampleRate, beep.SampleRate(sinkFmt.SampleRate), decoder)
 	s.eqLast = e.eq.Load()
 	s.eq.init(float64(sinkFmt.SampleRate), s.eqLast)
+	s.xfLast = e.crossfeed.Load()
+	s.xf.init(float64(sinkFmt.SampleRate), s.xfLast)
 	if err := e.prefill(s); err != nil {
 		e.discardPrepared(s)
 		return err
@@ -814,6 +824,9 @@ func (e *Engine) applyCtrl(s *playSession, m controlMsg) {
 func (e *Engine) writeChunk(s *playSession, raw [][2]float64, inter, mono []float32, sinkRate beep.SampleRate) error {
 	e.applyEqualizer(s, raw)
 	channels := e.sink.Format().Channels
+	if channels >= 2 {
+		e.applyCrossfeed(s, raw)
+	}
 	vol := math.Float64frombits(e.volume.Load())
 	for i, fr := range raw {
 		l := float32(fr[0] * vol)
@@ -903,6 +916,8 @@ func (e *Engine) takeNext(s *playSession) bool {
 	s.info = nx.info
 	s.eq = nx.eq
 	s.eqLast = nx.eqLast
+	s.xf = nx.xf
+	s.xfLast = nx.xfLast
 	s.prefill = nx.prefill
 	s.prefillN = nx.prefillN
 	s.baseNs = 0
