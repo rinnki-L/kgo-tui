@@ -120,9 +120,9 @@ func (m *Model) reloadAccounts() tea.Cmd {
 	return accountsCmd(m.accountsStore, m.accountGen)
 }
 
-func (m *Model) onAccountsMsg(msg accountsMsg) {
+func (m *Model) onAccountsMsg(msg accountsMsg) tea.Cmd {
 	if msg.gen != m.accountGen {
-		return
+		return nil
 	}
 	m.accounts.loading = false
 	m.accounts.loaded = true
@@ -131,16 +131,22 @@ func (m *Model) onAccountsMsg(msg accountsMsg) {
 		if m.page == PageAccount {
 			m.status = "读取账号列表失败：" + errReason(msg.err) + " · 按 r 重试"
 		}
-		return
+		return nil
 	}
 	m.accounts.err = nil
 	m.accounts.items = msg.accounts.Items
 	m.accounts.active = msg.accounts.ActiveUserID
 	m.syncAccountSelection()
+	// 登录态已确认时，账号列表的激活 ID 是启动后最早可用的账号身份；
+	// 据此切换到该账号的历史文件（资料回包到达后仍会再校验一次）。
+	var cmd tea.Cmd
+	if m.auth == authLoggedIn && m.accounts.active != "" {
+		cmd = m.switchHistoryUser(m.accounts.active)
+	}
 	if m.accounts.note != "" {
 		m.status = m.accounts.note
 		m.accounts.note = ""
-		return
+		return cmd
 	}
 	if m.page == PageAccount && m.accountsStore != nil {
 		switch {
@@ -150,6 +156,7 @@ func (m *Model) onAccountsMsg(msg accountsMsg) {
 			m.status = fmt.Sprintf("已保存 %d 个账号 · Enter 切换 · d 删除 · n 新增", len(m.accounts.items))
 		}
 	}
+	return cmd
 }
 
 // syncAccountSelection 把选中项停在激活账号；没有激活账号时停在第一项。
@@ -260,6 +267,9 @@ func (m *Model) onAccountSwitchMsg(msg accountSwitchMsg) tea.Cmd {
 	}
 	status := "已切换到 " + m.accountName(msg.userID) + " · 正在刷新资料…"
 	cmds := m.resetForNewLogin(status)
+	if cmd := m.switchHistoryUser(msg.userID); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	m.accounts.note = status
 	return tea.Batch(append(cmds, m.reloadAccounts())...)
 }
@@ -312,6 +322,7 @@ func (m *Model) resetForNewLogin(status string) []tea.Cmd {
 	m.liked = map[string]bool{}
 	m.history = historyState{}
 	m.historyOpen = false
+	m.historyStoreReset()
 	m.clearFM()
 	m.cover = coverState{}
 	m.lyric = lyricState{}
@@ -367,14 +378,18 @@ func (m *Model) onAccountRemoveMsg(msg accountRemoveMsg) tea.Cmd {
 		m.accounts.note = "删除账号失败：" + errReason(msg.err) + " · 账号与登录态未改变"
 		return m.reloadAccounts()
 	}
+	var cmd tea.Cmd
 	if msg.wasActive {
-		m.applyLoggedOut(true, nil)
+		cmd = m.applyLoggedOut(true, nil)
 		m.accounts.note = "已删除当前账号 · 已退出登录并清空仅登录可见数据"
 	} else {
 		m.accounts.note = "已删除账号 · 其他账号不受影响"
 	}
 	m.status = m.accounts.note
-	return m.reloadAccounts()
+	if reload := m.reloadAccounts(); reload != nil {
+		cmd = tea.Batch(cmd, reload)
+	}
+	return cmd
 }
 
 // ---- 短信登录 ----

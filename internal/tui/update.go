@@ -179,6 +179,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.onAvatarMsg(msg)
 		return m, nil
 
+	case historyLoadedMsg:
+		m.onHistoryLoadedMsg(msg)
+		return m, nil
+
+	case historyPersistMsg:
+		m.onHistoryPersistMsg(msg)
+		return m, nil
+
 	case qrStartMsg:
 		return m, m.onQRStartMsg(msg)
 
@@ -193,12 +201,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case logoutMsg:
-		m.onLogoutMsg(msg)
-		return m, nil
+		return m, m.onLogoutMsg(msg)
 
 	case accountsMsg:
-		m.onAccountsMsg(msg)
-		return m, nil
+		return m, m.onAccountsMsg(msg)
 
 	case accountSwitchMsg:
 		return m, m.onAccountSwitchMsg(msg)
@@ -277,8 +283,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if m.page == PageAccount && !m.historyOpen && k == "h" && !m.qr.active && m.focus == FocusContent {
-		m.openHistory()
-		return m, nil
+		return m, m.openHistory()
 	}
 
 	// 账号页多账号列表：方向键选择、Enter 切换、d 删除、n 新增。
@@ -301,8 +306,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if m.page == PageAccount && !m.historyOpen && k == "h" && !m.qr.active && m.focus == FocusContent {
-		m.openHistory()
-		return m, nil
+		return m, m.openHistory()
 	}
 
 	// 3) 返回栈：Esc / Backspace / q 调用同一套返回逻辑。
@@ -809,7 +813,7 @@ func (m Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case ModalClearHistory:
 		switch k {
 		case "y", "Y":
-			m.confirmClearHistory()
+			return m, m.confirmClearHistory()
 		case "n", "N", "esc", "q":
 			m.modals = m.modals[:len(m.modals)-1]
 			m.status = "已取消清空播放历史"
@@ -817,7 +821,7 @@ func (m Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			top.Focus ^= 1
 		case "enter":
 			if top.Focus == 1 {
-				m.confirmClearHistory()
+				return m, m.confirmClearHistory()
 			} else {
 				m.modals = m.modals[:len(m.modals)-1]
 				m.status = "已取消清空播放历史"
@@ -1270,7 +1274,7 @@ func (m *Model) activateTopModal(button int) tea.Cmd {
 		m.status = "已取消删除"
 	case ModalClearHistory:
 		if button == 1 {
-			m.confirmClearHistory()
+			return m.confirmClearHistory()
 		} else {
 			m.modals = m.modals[:len(m.modals)-1]
 			m.status = "已取消清空播放历史"

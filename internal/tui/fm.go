@@ -457,14 +457,16 @@ func (m *Model) onFMPlayMsg(msg fmPlayMsg) tea.Cmd {
 	m.fm.hasCurrent = true
 	m.nowSong = msg.song
 	m.nowPlaying = msg.song.Hash
-	m.recordHistory(msg.song)
 	state := "正在播放：" + songLabel(msg.song)
 	if m.fm.notice != "" {
 		state += " · " + m.fm.notice
 	}
 	m.status = state
 
-	cmds := make([]tea.Cmd, 0, 4)
+	cmds := make([]tea.Cmd, 0, 5)
+	if cmd := m.recordHistory(msg.song); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	if cmd := m.ensureTick(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}

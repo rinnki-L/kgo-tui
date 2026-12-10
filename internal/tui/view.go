@@ -143,6 +143,9 @@ func (m Model) renderContent(h int) string {
 			if n := len(m.history.songs); n > 0 {
 				title += fmt.Sprintf(" · 最近 %d 首", n)
 			}
+			if m.historyErr != nil {
+				title += " · 文件不可用"
+			}
 		}
 	case PagePlaylists:
 		if m.detail {

@@ -262,7 +262,7 @@ func (m *Model) onProfileMsg(msg profileMsg) tea.Cmd {
 			if m.page == PageAccount {
 				m.status = "未登录 · F5 扫码登录 · 8 账号页"
 			}
-			return nil
+			return m.switchHistoryUser("")
 		}
 		m.profile.err = msg.err
 		if m.page == PageAccount {
@@ -277,6 +277,9 @@ func (m *Model) onProfileMsg(msg profileMsg) tea.Cmd {
 		m.status = "已登录：" + displayNickname(msg.user) + " · F9/L 退出登录 · r 刷新"
 	}
 	cmds := []tea.Cmd{m.refreshAvatar(msg.user.AvatarURL)}
+	if cmd := m.switchHistoryUser(msg.user.UserID); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	if cmd := m.reloadVIP(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -466,22 +469,21 @@ func (m *Model) confirmLogout() tea.Cmd {
 	m.qr = qrState{}
 	m.status = "正在退出登录…"
 	if m.api == nil {
-		m.applyLoggedOut(false, nil)
-		return nil
+		return m.applyLoggedOut(false, nil)
 	}
 	return logoutCmd(m.api)
 }
 
-func (m *Model) onLogoutMsg(msg logoutMsg) {
+func (m *Model) onLogoutMsg(msg logoutMsg) tea.Cmd {
 	if msg.err != nil {
 		m.status = "退出登录失败：" + errReason(msg.err) + " · 可再按 F9/L 重试"
-		return
+		return nil
 	}
-	m.applyLoggedOut(msg.persisted, msg.err)
+	return m.applyLoggedOut(msg.persisted, msg.err)
 }
 
-// applyLoggedOut 清空仅登录可见的数据并回到未登录态。
-func (m *Model) applyLoggedOut(persisted bool, _ error) {
+// applyLoggedOut 清空仅登录可见的数据并回到未登录态，同时切回 anonymous 历史。
+func (m *Model) applyLoggedOut(persisted bool, _ error) tea.Cmd {
 	m.auth = authLoggedOut
 	m.profile = profileState{loaded: true}
 	m.vipGen++
@@ -495,6 +497,7 @@ func (m *Model) applyLoggedOut(persisted bool, _ error) {
 	m.detailState = playlistDetail{}
 	m.search = searchState{}
 	m.historyOpen = false
+	m.historyStoreReset()
 	m.clearFM()
 	m.nowPlaying = ""
 	m.nowSong = kugou.Song{}
@@ -503,6 +506,7 @@ func (m *Model) applyLoggedOut(persisted bool, _ error) {
 	} else {
 		m.status = "已退出（数据层未提供会话清理）· 重启后可能恢复登录"
 	}
+	return m.switchHistoryUser("")
 }
 
 // formatBackupCode 返回完整二维码 key，供用户复制到登录链接使用；

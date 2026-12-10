@@ -770,8 +770,10 @@ func (m *Model) onPlayResult(msg playResultMsg) tea.Cmd {
 
 // afterTrackStarted 在曲目真正起播后记录本地历史、对齐歌词/封面并维持 tick。
 func (m *Model) afterTrackStarted(song kugou.Song) tea.Cmd {
-	m.recordHistory(song)
-	cmds := make([]tea.Cmd, 0, 3)
+	cmds := make([]tea.Cmd, 0, 4)
+	if cmd := m.recordHistory(song); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	if cmd := m.ensureTick(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}

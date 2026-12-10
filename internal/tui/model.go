@@ -336,6 +336,13 @@ type Model struct {
 	history     historyState
 	historyOpen bool
 
+	// 播放历史持久化：按账号隔离文件，userID 为空表示未登录（anonymous）。
+	historyStore  HistoryStore
+	historyUser   string
+	historyGen    uint64
+	historyLoaded bool
+	historyErr    error
+
 	// 我的歌单列表与详情（分页）。
 	playlists        []kugou.Playlist
 	playlistsLoading bool
@@ -477,6 +484,11 @@ func (m Model) Init() tea.Cmd {
 	}
 	if m.accountsStore != nil {
 		cmds = append(cmds, accountsCmd(m.accountsStore, m.accountGen))
+	}
+	// 启动时先加载当前历史文件；登录账号确定后由资料/账号列表回包切换。
+	// Init 是值接收者，用不推进代次的版本，避免回包被当前 Model 误判为过期。
+	if cmd := m.historyLoadCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
 	}
 	if cmd := m.noticeTickCmd(); cmd != nil {
 		cmds = append(cmds, cmd)
