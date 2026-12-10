@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"image"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -23,6 +24,9 @@ const (
 	framePlaying   = 250 * time.Millisecond
 	frameIdle      = 900 * time.Millisecond
 )
+
+// startupNoticeTTL 是启动提示在状态栏停留的时长；用户按键会立即清除。
+const startupNoticeTTL = 10 * time.Second
 
 // Focus 是焦点区：只有导航和内容区两个。
 type Focus int
@@ -221,6 +225,23 @@ func WithImageCache(cache *imagecache.Cache) Option {
 	}
 }
 
+// WithStartupNotice 注入一条一次性启动提示，显示在状态栏而不是页面状态里，
+// 10 秒或用户首次按键后消失。空字符串等价于不注入。
+func WithStartupNotice(text string) Option {
+	return func(m *Model) {
+		m.startupNotice = strings.TrimSpace(text)
+		if m.startupNotice != "" {
+			m.noticeSeq++
+		}
+	}
+}
+
+// NoticeMsg 由宿主进程在运行中注入一次性状态栏提示（如会话刷新返回未登录）。
+// 与 WithStartupNotice 共用同一显示与过期规则。
+type NoticeMsg struct {
+	Text string
+}
+
 // Model 是 Bubble Tea 的唯一 UI 状态持有者。
 type Model struct {
 	width, height int
@@ -298,6 +319,10 @@ type Model struct {
 
 	imageCache *imagecache.Cache
 
+	// 一次性状态栏提示：与页面状态并存，10 秒或首次按键后清除。
+	startupNotice string
+	noticeSeq     int
+
 	// 双击判定：同一坐标、间隔 ≤420ms（docs/ui-ux.md §11）。
 	lastClickX, lastClickY int
 	lastClickAt            time.Time
@@ -335,10 +360,55 @@ func New(pb player.Playback, opts ...Option) Model {
 
 // Init 只返回首个数据请求命令；不发起同步 IO，未注入 API 时无动作。
 func (m Model) Init() tea.Cmd {
-	if m.api == nil {
+	cmds := make([]tea.Cmd, 0, 2)
+	if m.api != nil {
+		cmds = append(cmds, dailyCmd(m.api, m.dailyGen))
+	}
+	if cmd := m.noticeTickCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	switch len(cmds) {
+	case 0:
+		return nil
+	case 1:
+		return cmds[0]
+	default:
+		return tea.Batch(cmds...)
+	}
+}
+
+// noticeTickCmd 为当前提示启动一条过期计时；seq 用于丢弃已被替换的计时。
+func (m Model) noticeTickCmd() tea.Cmd {
+	if m.startupNotice == "" {
 		return nil
 	}
-	return dailyCmd(m.api, m.dailyGen)
+	seq := m.noticeSeq
+	return tea.Tick(startupNoticeTTL, func(time.Time) tea.Msg {
+		return startupNoticeMsg{seq: seq}
+	})
+}
+
+// setStartupNotice 替换状态栏提示并重启 10 秒计时。空文本等价于清除。
+func (m *Model) setStartupNotice(text string) tea.Cmd {
+	text = strings.TrimSpace(text)
+	if text == m.startupNotice {
+		return nil
+	}
+	m.noticeSeq++
+	m.startupNotice = text
+	if text == "" {
+		return nil
+	}
+	return m.noticeTickCmd()
+}
+
+// clearStartupNotice 清除提示并使旧计时失效；页面状态 m.status 不受影响。
+func (m *Model) clearStartupNotice() {
+	if m.startupNotice == "" {
+		return
+	}
+	m.noticeSeq++
+	m.startupNotice = ""
 }
 
 // Page 返回当前页，供测试与外部观察。
@@ -568,6 +638,9 @@ func (m *Model) setPageStatus() {
 
 // tickMsg 是帧 tick；seq 用于丢弃旧链。
 type tickMsg struct{ seq int }
+
+// startupNoticeMsg 是启动提示的过期事件；seq 用于丢弃已被替换的计时。
+type startupNoticeMsg struct{ seq int }
 
 // frameInterval 返回当前应使用的帧间隔与是否继续 tick。
 // 无播放、无加载、无倒计时时不 tick（architecture §10）。

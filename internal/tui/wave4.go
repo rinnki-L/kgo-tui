@@ -288,7 +288,10 @@ func (m *Model) refreshCover(song kugou.Song) tea.Cmd {
 	if cellsW <= 0 || cellsH <= 0 {
 		return nil
 	}
-	pw, ph := cellsW*8, cellsH*16
+	pw, ph := coverPixelSize(cellsW, cellsH)
+	if pw <= 0 || ph <= 0 {
+		return nil
+	}
 	key := fmt.Sprintf("%s|%d|%d", song.CoverURL, pw, ph)
 	if m.cover.key == key && (m.cover.loading || m.cover.img != nil || m.cover.err != nil) {
 		return nil
@@ -450,7 +453,20 @@ func drawSpectrum(width int, values []float32) string {
 const (
 	rightCoverW = 8
 	rightCoverH = 4
+
+	// 封面按字符格换算像素：终端单元格约 8×16 像素。缓冲尺寸与显示尺寸
+	// 用同一换算，确保右栏与沉浸页取到各自需要的像素图。
+	coverCellPixelW = 8
+	coverCellPixelH = 16
 )
+
+// coverPixelSize 把封面目标字符格尺寸换算成缓存请求的像素尺寸。
+func coverPixelSize(cellsW, cellsH int) (int, int) {
+	if cellsW <= 0 || cellsH <= 0 {
+		return 0, 0
+	}
+	return cellsW * coverCellPixelW, cellsH * coverCellPixelH
+}
 
 type immersiveScene struct {
 	lines []string

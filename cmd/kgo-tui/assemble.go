@@ -239,9 +239,15 @@ func (a *app) warn(format string, args ...any) {
 
 // startSessionRefresh 在后台补设备 dfid，并在有会话时调用 login_by_token 刷新。
 // 不阻塞首帧；失败只记日志并保留/清理会话，由 TUI 的 Profile 流程显示未登录。
-func (a *app) startSessionRefresh() {
+// 可选 onNotice 接收运行中需要提醒用户的一次性状态栏文案。
+func (a *app) startSessionRefresh(onNotice ...func(string)) {
 	if a.Account == nil {
 		return
+	}
+	notify := func(text string) {
+		if len(onNotice) > 0 && onNotice[0] != nil {
+			onNotice[0](text)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionRefreshTimeout+deviceRegisterTimeout)
 	a.refreshCancel = cancel
@@ -270,6 +276,7 @@ func (a *app) startSessionRefresh() {
 			a.Logger.logf("会话刷新成功")
 		case errors.Is(err, kugou.ErrNotLoggedIn):
 			a.Logger.logf("登录已失效，已清空会话并按未登录处理，请重新扫码")
+			notify(startupLoginExpired)
 		default:
 			a.Logger.logf("会话刷新失败（网络或服务端），保留本地登录态: %v", err)
 		}

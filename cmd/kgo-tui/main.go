@@ -15,6 +15,12 @@ func main() {
 	os.Exit(run())
 }
 
+// 启动提示文案：与状态栏页面状态并存，10 秒或首次按键后消失。
+const (
+	startupAudioFallback = "无音频设备，使用静默播放"
+	startupLoginExpired  = "登录已失效，请重新扫码"
+)
+
 // run 是完整启动链路：解析 XDG → 加载设置/主题/会话 → 装配真实实现 →
 // 注入 TUI → 进入事件循环 → 统一退出清理。返回值即进程退出码。
 func run() int {
@@ -34,17 +40,13 @@ func run() int {
 	}
 
 	app := assemble(paths, settings, assembleDeps{})
-	// 后台补设备 dfid、刷新 token；不阻塞首帧，失败只影响后续在线能力。
-	app.startSessionRefresh()
 
-	opts := []tui.Option{
-		tui.WithTheme(app.Theme),
-		tui.WithSettingsStore(app.Store),
-	}
-	if app.API != nil {
-		opts = append(opts, tui.WithAPI(app.API))
-	}
-	program := tea.NewProgram(tui.New(app.Playback, opts...))
+	program := tea.NewProgram(tui.New(app.Playback, tuiOptions(app)...))
+	// 后台补设备 dfid、刷新 token；不阻塞首帧，失败只影响后续在线能力。
+	// 刷新发现未登录时，通过 NoticeMsg 把一次性提示送进运行中的状态栏。
+	app.startSessionRefresh(func(text string) {
+		program.Send(tui.NoticeMsg{Text: text})
+	})
 
 	code := 0
 	if _, runErr := program.Run(); runErr != nil && !errors.Is(runErr, tea.ErrProgramKilled) {
@@ -55,4 +57,21 @@ func run() int {
 	// q 确认、Ctrl+C、SIGTERM 都先回到这里：停后台刷新、关引擎、flush 设置、恢复终端。
 	app.Close()
 	return code
+}
+
+// tuiOptions 把装配结果注入 TUI。封面缓存与数据层共享同一份设置/客户端，
+// 音频回退时额外播报一条一次性启动提示。拆成函数便于在测试里断言注入路径。
+func tuiOptions(a *app) []tui.Option {
+	opts := []tui.Option{
+		tui.WithTheme(a.Theme),
+		tui.WithSettingsStore(a.Store),
+		tui.WithImageCache(a.Cache),
+	}
+	if a.API != nil {
+		opts = append(opts, tui.WithAPI(a.API))
+	}
+	if a.AudioFallback {
+		opts = append(opts, tui.WithStartupNotice(startupAudioFallback))
+	}
+	return opts
 }

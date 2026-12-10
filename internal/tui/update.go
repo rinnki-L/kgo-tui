@@ -31,6 +31,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.ensureTick()
 
+	case startupNoticeMsg:
+		if msg.seq != m.noticeSeq || m.startupNotice == "" {
+			return m, nil
+		}
+		m.noticeSeq++
+		m.startupNotice = ""
+		return m, nil
+
+	case NoticeMsg:
+		return m, m.setStartupNotice(msg.Text)
+
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 
@@ -110,6 +121,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // 输入路由顺序：模态栈顶 > 输入框（含在模态内）> 沉浸页 > 全局键 > 数字切页 > 页面键。
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
+	// 任意按键立即收掉一次性提示，但不改变页面状态 m.status。
+	m.clearStartupNotice()
 	if k == "ctrl+c" {
 		return m, tea.Quit
 	}
@@ -395,7 +408,8 @@ func (m Model) handleImmersiveKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "i", "esc", "q", "backspace":
 		m.immersive = false
 		m.status = "已退出沉浸播放页"
-		return m, m.ensureTick()
+		// 回到右栏后用较小的目标尺寸重新取图，避免沉浸页大图缩到 8×4。
+		return m, tea.Batch(m.ensureTick(), m.refreshCover(m.nowSong))
 	case "space":
 		return m, m.togglePlay()
 	case "n":
@@ -431,6 +445,7 @@ func (m Model) handleImmersiveKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.switchPage(Page(int(k[0] - '0')))
 		m.focus = FocusContent
 		m.setPageStatus()
+		return m, tea.Batch(m.ensureTick(), m.refreshCover(m.nowSong))
 	}
 	return m, m.ensureTick()
 }
@@ -629,7 +644,7 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 		case tea.MouseRight:
 			m.immersive = false
 			m.status = "已退出沉浸播放页"
-			return m, m.ensureTick()
+			return m, tea.Batch(m.ensureTick(), m.refreshCover(m.nowSong))
 		case tea.MouseWheelUp:
 			m.adjustVolume(-0.05)
 			return m, nil
@@ -725,7 +740,7 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 		if m.isDoubleClick(msg.x, msg.y, msg.now) {
 			m.immersive = true
 			m.status = "沉浸播放页（壳层）· i / Esc / q 退出"
-			return m, m.ensureTick()
+			return m, tea.Batch(m.ensureTick(), m.refreshCover(m.nowSong))
 		}
 	case hitPlayPause:
 		return m, m.togglePlay()

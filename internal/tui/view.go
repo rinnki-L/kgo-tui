@@ -344,6 +344,10 @@ func (m Model) bottomLines(innerW int) []string {
 		left2 = st.Status.String() + fmt.Sprintf(" · 缓冲 %d%%", int(float64(st.Buffered)/float64(st.Duration)*100)) +
 			" · " + m.status
 	}
+	// 一次性启动提示放在状态栏最前，页面状态保留在后；窄屏由下方统一截断。
+	if m.startupNotice != "" {
+		left2 = "⚠ " + m.startupNotice + " · " + left2
+	}
 	gap := innerW - lipgloss.Width(left2) - lipgloss.Width(right) - 2
 	if gap < 1 {
 		avail := innerW - lipgloss.Width(right) - 3
