@@ -463,6 +463,9 @@ func (m Model) accountProfileScene(innerW, innerH int) accountScene {
 		}
 		lines = append(lines, style.Render(padRight(a, actionW)))
 	}
+	if len(lines)+1 <= innerH {
+		lines = append(lines, m.styles.Faint.Render("1–8 切页 · ? 键位"))
+	}
 	sc.lines = lines
 	return sc
 }
