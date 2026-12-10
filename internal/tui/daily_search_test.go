@@ -16,9 +16,10 @@ import (
 )
 
 // newSizedAPI 构造带在线数据层的 UI，并接收窗口尺寸。
+// 默认注入「有有效会话」，与旧测试场景一致；匿名场景显式用 WithAuthState(false)。
 func newSizedAPI(t *testing.T, w, h int, api kugou.MusicAPI) Model {
 	t.Helper()
-	m := New(player.NewFake(), WithAPI(api))
+	m := New(player.NewFake(), WithAPI(api), WithAuthState(true))
 	next, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: h})
 	return next.(Model)
 }
@@ -143,7 +144,7 @@ func TestSearchViewSnapshot(t *testing.T) {
 				}
 			}
 			if c.w >= 120 {
-				for _, want := range []string{"找到歌曲 2 首", "歌单 1 个"} {
+				for _, want := range []string{"找到歌曲 本页 2 首", "歌单 本页 1 个"} {
 					if !strings.Contains(frame, want) {
 						t.Errorf("帧中缺少 %q\n%s", want, frame)
 					}
@@ -404,7 +405,7 @@ func TestSearchAutoSwitchesToPlaylists(t *testing.T) {
 	if m.search.kind != searchKindPlaylists {
 		t.Fatalf("只有歌单结果时应自动切歌单视图，kind=%v", m.search.kind)
 	}
-	if !strings.Contains(m.status, "歌单 1 个") {
+	if !strings.Contains(m.status, "歌单 本页 1 个") {
 		t.Fatalf("状态 = %q", m.status)
 	}
 	if !strings.Contains(plainContent(m.View()), "示例歌单") {

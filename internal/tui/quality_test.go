@@ -1,0 +1,341 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/rinnki-L/kgo-tui/internal/config"
+	"github.com/rinnki-L/kgo-tui/internal/kugou"
+	"github.com/rinnki-L/kgo-tui/internal/kugou/fake"
+	"github.com/rinnki-L/kgo-tui/internal/player"
+)
+
+func TestErrReasonRateLimitFirst(t *testing.T) {
+	rate := fmt.Errorf("请求过于频繁（HTTP 429），请稍后再试: %w", kugou.ErrNetwork)
+	if got := errReason(rate); got != "操作过于频繁，请稍后再试" {
+		t.Fatalf("429 原因 = %q，期望限流专属文案", got)
+	}
+	english := fmt.Errorf("too many requests: %w", kugou.ErrNetwork)
+	if got := errReason(english); got != "操作过于频繁，请稍后再试" {
+		t.Fatalf("too many requests 原因 = %q", got)
+	}
+
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("包装: %w", kugou.ErrNotLoggedIn), "未登录"},
+		{fmt.Errorf("包装: %w", kugou.ErrNoCopyright), "无版权"},
+		{fmt.Errorf("包装: %w", kugou.ErrVIPOnly), "需要 VIP"},
+		{fmt.Errorf("包装: %w", kugou.ErrURLExpired), "播放地址已过期"},
+		{fmt.Errorf("包装: %w", kugou.ErrNetwork), "网络失败"},
+	}
+	for _, c := range cases {
+		if got := errReason(c.err); got != c.want {
+			t.Errorf("errReason(%v) = %q, want %q", c.err, got, c.want)
+		}
+	}
+}
+
+func TestErrReasonFallbackHidesRawError(t *testing.T) {
+	raw := errors.New("kugou: android 签名缺少盐值配置: HTTP 500 internal")
+	if got := errReason(raw); got != "请求失败" {
+		t.Fatalf("兜底原因 = %q，期望固定中文", got)
+	}
+	if strings.Contains(errReason(raw), "kugou") || strings.Contains(errReason(raw), "android") {
+		t.Fatal("兜底不得回显原始错误")
+	}
+}
+
+func TestDailyRateLimitStatusKeepsRetry(t *testing.T) {
+	api := &failingAPI{API: fake.New()}
+	m := loadedDaily(t, 120, 40, api)
+	api.setErr(fmt.Errorf("请求过于频繁（HTTP 429），请稍后再试: %w", kugou.ErrNetwork))
+	next, cmd := press(t, m, keyPress('r', "r"))
+	m = execCmd(t, next, cmd)
+
+	frame := plainContent(m.View())
+	for _, want := range []string{"操作过于频繁，请稍后再试", "按 r 重试"} {
+		if !strings.Contains(frame, want) {
+			t.Errorf("限流态缺少 %q\n%s", want, frame)
+		}
+	}
+	if strings.Contains(frame, "网络失败") {
+		t.Errorf("限流未被优先识别，仍显示网络失败\n%s", frame)
+	}
+}
+
+// totalAPI 模拟实现了 SearchWithTotal 的真实客户端。
+type totalAPI struct {
+	*fake.API
+	total int
+}
+
+func (a *totalAPI) SearchWithTotal(ctx context.Context, keyword string, page int) ([]kugou.Song, int, bool, error) {
+	songs, hasMore, err := a.API.Search(ctx, keyword, page)
+	return songs, a.total, hasMore, err
+}
+
+func TestSearchShowsUpstreamTotal(t *testing.T) {
+	m := searched(t, 120, 40, &totalAPI{API: fake.New(), total: 45}, "示例")
+	if !strings.Contains(m.status, "找到歌曲 共 45 首") {
+		t.Fatalf("状态 = %q，期望显示上游总数", m.status)
+	}
+	if !strings.Contains(plainContent(m.View()), "搜索 · 歌曲 · 共 45 首") {
+		t.Fatalf("标题未显示总数\n%s", plainContent(m.View()))
+	}
+}
+
+func TestSearchWithoutTotalLabelsPageCount(t *testing.T) {
+	m := searched(t, 120, 40, fake.New(), "示例")
+	if !strings.Contains(m.status, "找到歌曲 本页 2 首") {
+		t.Fatalf("无 total 的状态 = %q", m.status)
+	}
+	if !strings.Contains(plainContent(m.View()), "本页 2 首") {
+		t.Fatal("无 total 时标题应标注本页条数")
+	}
+}
+
+// volumeTestStore 同时实现 SettingsStore 与 VolumeStore。
+type volumeTestStore struct {
+	staticStore
+	volume    int
+	volumeErr error
+	saveFails bool
+	loadErr   error
+}
+
+func (s *volumeTestStore) LoadVolume() (int, error) { return s.volume, s.loadErr }
+func (s *volumeTestStore) SaveVolume(v int) error {
+	if s.saveFails {
+		return errors.New("只读")
+	}
+	s.volume = v
+	return nil
+}
+
+func TestVolumeRestoresAndPersists(t *testing.T) {
+	store := &volumeTestStore{staticStore: staticStore{load: config.DefaultSettings()}, volume: 35}
+	m := New(player.NewFake(), WithAPI(fake.New()), WithSettingsStore(store), WithVolume(store.volume))
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = next.(Model)
+
+	if m.volume != 35 {
+		t.Fatalf("启动音量 = %d, want 35", m.volume)
+	}
+	if got := m.playback.State().Volume; got < 0.349 || got > 0.351 {
+		t.Fatalf("启动时播放器音量 = %v, want 0.35", got)
+	}
+
+	next2, cmd := press(t, m, keyPress('+', "+"))
+	m = execCmd(t, next2, cmd)
+	if m.volume != 40 || store.volume != 40 {
+		t.Fatalf("+ 后音量 = %d / 存储 %d, want 40/40", m.volume, store.volume)
+	}
+	if got := m.playback.State().Volume; got < 0.399 || got > 0.401 {
+		t.Fatalf("+ 后播放器音量 = %v", got)
+	}
+
+	next3, cmd := press(t, m, keyPress('-', "-"))
+	m = execCmd(t, next3, cmd)
+	if m.volume != 35 || store.volume != 35 {
+		t.Fatalf("- 后音量 = %d / 存储 %d", m.volume, store.volume)
+	}
+
+	// 重启：宿主从存储读出音量，再注入 TUI。
+	restarted := New(player.NewFake(), WithAPI(fake.New()), WithSettingsStore(store), WithVolume(store.volume))
+	if restarted.volume != 35 || restarted.playback.State().Volume < 0.349 {
+		t.Fatalf("重启音量 = %d / 播放器 %v", restarted.volume, restarted.playback.State().Volume)
+	}
+}
+
+func TestVolumeMuteIsZeroAndRestorable(t *testing.T) {
+	store := &volumeTestStore{staticStore: staticStore{load: config.DefaultSettings()}, volume: 60}
+	m := New(player.NewFake(), WithAPI(fake.New()), WithSettingsStore(store), WithVolume(60))
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = next.(Model)
+
+	var region hitRegion
+	for _, r := range m.hitRegions() {
+		if r.kind == hitVolume {
+			region = r
+			break
+		}
+	}
+	if region.w == 0 {
+		t.Fatal("播放栏应生成音量命中区")
+	}
+	v := m.View()
+	clickMsg := v.OnMouse(tea.MouseClickMsg{X: region.x0, Y: region.y0, Button: tea.MouseLeft})
+	if clickMsg == nil {
+		t.Fatal("音量区点击未生成消息")
+	}
+	nextClick, saveCmd := m.Update(clickMsg())
+	m = execCmd(t, nextClick.(Model), saveCmd)
+	if m.volume != 0 {
+		t.Fatalf("点击音量区左端 = %d%%, want 0（静音）", m.volume)
+	}
+	if store.volume != 0 {
+		t.Fatalf("静音未持久化：存储 = %d", store.volume)
+	}
+	if !strings.Contains(plainContent(m.View()), "音量 0%") {
+		t.Fatal("播放栏未显示 0%")
+	}
+
+	next2, cmd := press(t, m, keyPress('+', "+"))
+	m = execCmd(t, next2, cmd)
+	if m.volume != volumeStep || m.playback.State().Volume <= 0 {
+		t.Fatalf("静音后 + 未恢复：%d / %v", m.volume, m.playback.State().Volume)
+	}
+}
+
+func TestVolumeSaveFailureVisible(t *testing.T) {
+	store := &volumeTestStore{staticStore: staticStore{load: config.DefaultSettings()}, volume: 60, saveFails: true}
+	m := New(player.NewFake(), WithAPI(fake.New()), WithSettingsStore(store), WithVolume(60))
+	next2, cmd := press(t, m, keyPress('+', "+"))
+	m = execCmd(t, next2, cmd)
+	if !strings.Contains(m.status, "保存失败") || !strings.Contains(m.status, "本次运行内有效") {
+		t.Fatalf("保存失败状态 = %q", m.status)
+	}
+}
+
+func TestSettingsVolumeRowAdjustsSameSource(t *testing.T) {
+	store := &volumeTestStore{staticStore: staticStore{load: config.DefaultSettings()}, volume: 55}
+	raw := New(player.NewFake(), WithAPI(newWaveAPI(1, 1)), WithSettingsStore(store), WithVolume(55))
+	sized, _ := raw.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m := openSettings(t, sized.(Model))
+	m = settingsCursorTo(t, m, settingsVolumeRow)
+	next, cmd := press(t, m, keyPress(tea.KeyLeft, ""))
+	m = execCmd(t, next, cmd)
+	if m.volume != 50 || store.volume != 50 {
+		t.Fatalf("设置行 -5 后音量 = %d / 存储 %d", m.volume, store.volume)
+	}
+	if !strings.Contains(plainContent(m.View()), "‹ 50% ›") {
+		t.Fatalf("设置页未显示 50%%\n%s", plainContent(m.View()))
+	}
+	if m.playback.State().Volume < 0.499 || m.playback.State().Volume > 0.501 {
+		t.Fatalf("设置行调整未同步播放器：%v", m.playback.State().Volume)
+	}
+}
+
+func TestFavoriteSharedAcrossPagesAndPlaybar(t *testing.T) {
+	m := loadedDaily(t, 120, 40, fake.New())
+	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd) // 第一首起播，nowSong 有值
+	song := m.nowSong
+	if song.Hash == "" {
+		t.Fatal("起播后 nowSong 为空")
+	}
+
+	next2, cmd := press(t, m, keyPress('c', "c"))
+	m = execCmd(t, next2, cmd)
+	if !m.likedFor(song) {
+		t.Fatal("收藏后共享状态未更新")
+	}
+	frame := plainContent(m.View())
+	if !strings.Contains(frame, "♥") || !strings.Contains(frame, song.Title) {
+		t.Errorf("播放栏未反映收藏态\n%s", frame)
+	}
+	if !strings.Contains(frame, "♥ 已收藏") {
+		t.Errorf("右侧栏未反映收藏态\n%s", frame)
+	}
+
+	// 队列页同一 Hash 的条目同步显示 ♥。
+	m, _ = press(t, m, keyPress('6', "6"))
+	if m.Page() != PageQueue {
+		t.Fatalf("数字键 6 后页面 = %v", m.Page())
+	}
+	if !strings.Contains(plainContent(m.View()), "♥") {
+		t.Fatalf("队列页未反映收藏态\n%s", plainContent(m.View()))
+	}
+
+	// 取消收藏后各页面一起回退。
+	m, _ = press(t, m, keyPress('1', "1"))
+	next3, cmd := press(t, m, keyPress('c', "c"))
+	m = execCmd(t, next3, cmd)
+	if m.likedFor(song) {
+		t.Fatal("取消收藏后共享状态未回退")
+	}
+	frame = plainContent(m.View())
+	if strings.Contains(frame, "♥ 已收藏") {
+		t.Errorf("右侧栏仍显示已收藏\n%s", frame)
+	}
+}
+
+func TestAnonymousDailySuccessKeepsLoggedOut(t *testing.T) {
+	// 匿名每日推荐仍可能返回公开数据；这里模拟接口成功但会话为空。
+	m := New(player.NewFake(), WithAPI(fake.New()), WithAuthState(false))
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = execCmd(t, next.(Model), m.Init())
+
+	if m.auth != authLoggedOut {
+		t.Fatalf("匿名每日推荐成功后 auth = %v, want loggedOut", m.auth)
+	}
+	if len(m.daily.songs) == 0 {
+		t.Fatal("匿名数据应正常展示，不应被丢弃")
+	}
+	frame := plainContent(m.View())
+	if !strings.Contains(frame, "○ 未登录") || !strings.Contains(frame, "F5 扫码") {
+		t.Errorf("未登录文案缺失\n%s", frame)
+	}
+	if strings.Contains(frame, "● 已登录") {
+		t.Errorf("匿名每日推荐成功不得显示已登录\n%s", frame)
+	}
+}
+
+func TestWithAuthStateInjectedShowsLoggedIn(t *testing.T) {
+	loggedIn := New(player.NewFake(), WithAuthState(true))
+	next, _ := loggedIn.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if frame := plainContent(next.(Model).View()); !strings.Contains(frame, "● 已登录") {
+		t.Errorf("注入已登录后导航未显示\n%s", frame)
+	}
+
+	anon := New(player.NewFake(), WithAuthState(false))
+	next, _ = anon.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if frame := plainContent(next.(Model).View()); strings.Contains(frame, "● 已登录") || !strings.Contains(frame, "○ 未登录") {
+		t.Errorf("注入未登录后导航状态错误\n%s", frame)
+	}
+}
+
+func TestLoginSuccessThenLogoutUpdatesAuth(t *testing.T) {
+	api := newWaveAPI(1, 1)
+	api.setLogin(false)
+	api.setQRStates(
+		kugou.LoginState{Status: kugou.LoginWaiting},
+		kugou.LoginState{Status: kugou.LoginScanned},
+		kugou.LoginState{Status: kugou.LoginOK, Nickname: "测试用户", UserID: "90001"},
+	)
+	m := New(player.NewFake(), WithAPI(api), WithAuthState(false))
+	sized, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = sized.(Model)
+	m = execCmd(t, m, m.Init())
+	next, cmd := press(t, m, keyPress('8', "8"))
+	m = execCmd(t, next, cmd)
+	if m.auth != authLoggedOut {
+		t.Fatalf("登录前 auth = %v, want loggedOut", m.auth)
+	}
+
+	m = startQR(t, m)
+	m, _ = pollOnce(t, m)
+	m, _ = pollOnce(t, m)
+	m, follow := pollOnce(t, m)
+	m = execCmd(t, m, follow)
+	if m.auth != authLoggedIn {
+		t.Fatalf("扫码成功后 auth = %v, want loggedIn", m.auth)
+	}
+
+	next, _ = press(t, m, keyPress(tea.KeyF9, ""))
+	m = next
+	next, _ = press(t, m, keyPress(tea.KeyTab, ""))
+	m = next
+	next, cmd = press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+	if m.auth != authLoggedOut {
+		t.Fatalf("退出登录后 auth = %v, want loggedOut", m.auth)
+	}
+}

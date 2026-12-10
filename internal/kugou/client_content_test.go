@@ -193,6 +193,34 @@ func TestSearchEmptyIsEmptySlice(t *testing.T) {
 	}
 }
 
+func TestSearchWithTotal(t *testing.T) {
+	server := serveFixture(t, "search_song_page1.json", nil)
+	defer server.Close()
+
+	songs, total, hasMore, err := testClient(t, server.URL).SearchWithTotal(context.Background(), "示例", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(songs) != 2 || total != 45 || !hasMore {
+		t.Fatalf("歌曲/总数/hasMore = %d/%d/%v，期望 2/45/true", len(songs), total, hasMore)
+	}
+
+	// Search 保持既有签名，结果与 SearchWithTotal 一致。
+	legacy, legacyMore, err := testClient(t, server.URL).Search(context.Background(), "示例", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy) != len(songs) || legacyMore != hasMore {
+		t.Fatalf("Search 与 SearchWithTotal 不一致：%d/%v", len(legacy), legacyMore)
+	}
+
+	// 空关键词不发请求，total 为 0。
+	empty, total, hasMore, err := testClient(t, server.URL).SearchWithTotal(context.Background(), "  ", 1)
+	if err != nil || len(empty) != 0 || total != 0 || hasMore {
+		t.Fatalf("空关键词 = %v/%d/%d/%v", err, len(empty), total, hasMore)
+	}
+}
+
 func TestSearchPlaylists(t *testing.T) {
 	server := serveFixture(t, "search_special_page1.json", nil)
 	defer server.Close()

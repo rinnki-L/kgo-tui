@@ -394,6 +394,7 @@ func TestAssembleSaltOverrideChainAndSourceLogging(t *testing.T) {
 
 type stubPlayback struct {
 	closes  int
+	volume  float64
 	onClose func()
 }
 
@@ -401,7 +402,7 @@ func (p *stubPlayback) Load(context.Context, kugou.AudioSource) error { return n
 func (p *stubPlayback) Play() error                                   { return nil }
 func (p *stubPlayback) Pause() error                                  { return nil }
 func (p *stubPlayback) Seek(time.Duration) error                      { return nil }
-func (p *stubPlayback) SetVolume(float64)                             {}
+func (p *stubPlayback) SetVolume(v float64)                           { p.volume = v }
 func (p *stubPlayback) Position() time.Duration                       { return 0 }
 func (p *stubPlayback) State() player.PlayerState                     { return player.PlayerState{} }
 func (p *stubPlayback) Spectrum() []float32                           { return nil }
