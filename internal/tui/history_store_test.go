@@ -107,6 +107,26 @@ func TestHistoryWritesOnPlayback(t *testing.T) {
 	}
 }
 
+func TestHistoryPlaybackWritesActiveAccountFile(t *testing.T) {
+	dir := t.TempDir()
+	store := history.NewUserStoreAt(dir)
+	accounts := newHubStore("1001", savedAccount("1001", "甲用户", "", true))
+	m := historyTestModel(t, store, WithAPI(fake.New()), WithAuthState(true), WithAccounts(accounts))
+	m = executeUntilIdle(t, m, m.Init())
+	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	m = executeUntilIdle(t, next, cmd)
+	entries, err := store.Load("1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) == 0 || entries[0].Title != m.history.songs[0].Title {
+		t.Fatalf("起播未写入账号 1001 历史: %+v", entries)
+	}
+	if anon, _ := store.Load(""); len(anon) != 0 {
+		t.Fatalf("登录账号起播写入了 anonymous 文件: %+v", anon)
+	}
+}
+
 func TestHistoryClearDeletesFile(t *testing.T) {
 	dir := t.TempDir()
 	store := history.NewUserStoreAt(dir)
