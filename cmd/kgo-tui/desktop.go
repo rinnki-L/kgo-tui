@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/rinnki-L/kgo-tui/internal/desktop"
+	"github.com/rinnki-L/kgo-tui/internal/kugou"
 	"github.com/rinnki-L/kgo-tui/internal/player"
 )
 
@@ -25,19 +28,35 @@ func (l desktopLogger) Printf(format string, args ...any) {
 	}
 }
 
-// desktopRuntime 持有 MPRIS 服务与桥接 goroutine；Close 幂等。
+// desktopNotifier 是通知客户端的最小接口，便于测试注入假实现。
+type desktopNotifier interface {
+	Notify(desktop.Notification)
+	Close() error
+}
+
+// desktopRuntime 持有 MPRIS 服务、通知客户端与桥接 goroutine；Close 幂等。
 // 桌面端动作在这里落到现有 Playback 上；队列相关动作（下一首/上一首/随机/退出）
 // 等待 TUI 的 DesktopPort 接线，当前只记录一次说明，不伪造行为。
 type desktopRuntime struct {
-	app  *app
-	svc  *desktop.Service
-	log  logSink
-	ctx  context.Context
-	stop context.CancelFunc
-	wg   sync.WaitGroup
+	app       *app
+	svc       *desktop.Service
+	notifier  desktopNotifier
+	notifyCfg desktop.NotificationConfig
+	log       logSink
+	ctx       context.Context
+	stop      context.CancelFunc
+	wg        sync.WaitGroup
 
 	mu     sync.Mutex
 	warned map[desktop.RequestKind]bool
+
+	// 通知状态：上次播放状态用于识别 Error 跃迁；最近曲目用于切歌判定与 MPRIS 元数据。
+	stateMu     sync.Mutex
+	lastStatus  player.Status
+	statusSeen  bool
+	track       desktop.Track
+	hasTrack    bool
+	lastTrackID string
 
 	// cmd 侧显式 seek 的序号与目标位置；TUI 接线后由 TUI 自己的 SeekSeq 取代。
 	seekSeq atomic.Uint64
@@ -63,32 +82,96 @@ func startDesktop(a *app) *desktopRuntime {
 		Position:     a.Playback.Position,
 		Logger:       desktopLogger{sink: a.Logger},
 	}
-	svc, err := desktop.Start(ctx, cfg)
-	if err != nil {
-		cancel()
-		a.Logger.logf("警告: 桌面集成不可用，已静默降级: %v", err)
-		return nil
-	}
 	rt := &desktopRuntime{
 		app:    a,
-		svc:    svc,
 		log:    a.Logger,
 		ctx:    ctx,
 		stop:   cancel,
 		warned: make(map[desktop.RequestKind]bool),
 	}
-	rt.wg.Add(2)
-	go rt.bridge()
+
+	notifyCfg, err := desktop.LoadNotificationConfig(desktopConfigPath(a))
+	if err != nil {
+		a.Logger.logf("警告: %s，使用默认通知设置", err)
+	}
+	if notifyCfg.EnableNotifications {
+		notifier, nerr := desktop.StartNotifier(ctx, desktop.WithNotifierLogger(desktopLogger{sink: a.Logger}))
+		if nerr != nil {
+			a.Logger.logf("桌面通知不可用，已静默降级: %v", nerr)
+		} else {
+			rt.notifier = notifier
+			rt.notifyCfg = notifyCfg
+		}
+	}
+
+	svc, err := desktop.Start(ctx, cfg)
+	if err != nil {
+		a.Logger.logf("警告: 桌面集成不可用，已静默降级: %v", err)
+	} else {
+		rt.svc = svc
+	}
+	if rt.svc == nil && rt.notifier == nil {
+		cancel()
+		return nil
+	}
+	if rt.svc != nil {
+		rt.wg.Add(1)
+		go rt.bridge()
+	}
+	rt.wg.Add(1)
 	go rt.follow()
 	return rt
 }
 
-// Publish 把 TUI 快照转给 MPRIS；未就绪时 no-op，且只做内存写。
+// desktopConfigPath 是通知开关文件；与 config.json 分开，避免旧版本整文件回写丢字段。
+func desktopConfigPath(a *app) string {
+	if a == nil || a.Paths.ConfigDir == "" {
+		return ""
+	}
+	return filepath.Join(a.Paths.ConfigDir, "desktop.json")
+}
+
+// Publish 把 TUI 快照转给 MPRIS，并在曲目变化时按开关发切歌通知。
+// 未就绪时只更新本地曲目记忆；全程只做内存写，不阻塞 UI。
 func (rt *desktopRuntime) Publish(snap desktop.Snapshot) {
-	if rt == nil || rt.svc == nil {
+	if rt == nil {
 		return
 	}
-	rt.svc.Publish(snap)
+	rt.rememberTrack(snap)
+	if rt.svc != nil {
+		rt.svc.Publish(snap)
+	}
+}
+
+// rememberTrack 保存最近一次由 TUI 发布的曲目元数据，供 follow 的轮询快照复用。
+// 只在曲目 ID 变化且已进入播放态时发切歌通知，默认关闭。
+func (rt *desktopRuntime) rememberTrack(snap desktop.Snapshot) {
+	if !snap.HasTrack {
+		return
+	}
+	track := snap.Track
+	track.Artists = append([]string(nil), track.Artists...)
+
+	rt.stateMu.Lock()
+	rt.track = track
+	rt.hasTrack = true
+	shouldNotify := track.ID != "" && track.ID != rt.lastTrackID && snap.State == desktop.StatePlaying
+	if shouldNotify {
+		rt.lastTrackID = track.ID
+	}
+	rt.stateMu.Unlock()
+
+	if shouldNotify && rt.notifyCfg.NotifyTrackChange && rt.notifier != nil {
+		rt.notifier.Notify(desktop.TrackNotification(track))
+	}
+}
+
+func (rt *desktopRuntime) currentTrack() (desktop.Track, bool) {
+	rt.stateMu.Lock()
+	defer rt.stateMu.Unlock()
+	t := rt.track
+	t.Artists = append([]string(nil), t.Artists...)
+	return t, rt.hasTrack
 }
 
 // follow 每 500ms 把 Playback 状态发布给 MPRIS。它只填播放器能提供的字段
@@ -114,12 +197,14 @@ func (rt *desktopRuntime) publishPlayback() {
 		return
 	}
 	st := rt.app.Playback.State()
+	rt.notifyPlayback(st)
+
 	hasTrack := st.Duration > 0 || st.Status != player.StatusIdle
+	track, _ := rt.currentTrack()
+	track.Duration = st.Duration
 	snap := desktop.Snapshot{
 		HasTrack: hasTrack,
-		Track: desktop.Track{
-			Duration: st.Duration,
-		},
+		Track:    track,
 		State:    desktopState(st.Status),
 		Position: st.Position,
 		Volume:   st.Volume,
@@ -133,6 +218,43 @@ func (rt *desktopRuntime) publishPlayback() {
 		}
 	}
 	rt.svc.Publish(snap)
+}
+
+// notifyPlayback 只在状态跃迁到 Error 时发一次通知；持续 Error 或重复轮询不重复弹。
+// 通知内容用中文原因映射，不含原始 error、URL 或 token。
+func (rt *desktopRuntime) notifyPlayback(st player.PlayerState) {
+	if rt == nil || rt.notifier == nil {
+		return
+	}
+	rt.stateMu.Lock()
+	prev, seen := rt.lastStatus, rt.statusSeen
+	rt.lastStatus = st.Status
+	rt.statusSeen = true
+	rt.stateMu.Unlock()
+
+	if seen && prev != player.StatusError && st.Status == player.StatusError {
+		rt.notifier.Notify(desktop.PlaybackErrorNotification(playbackErrorBody(st.Err)))
+	}
+}
+
+// playbackErrorBody 把播放器错误翻译成用户能看懂的中文，兜底不回显原始错误。
+func playbackErrorBody(err error) string {
+	switch {
+	case err == nil:
+		return "请检查网络或版权后重试"
+	case errors.Is(err, kugou.ErrNotLoggedIn):
+		return "登录已失效，请重新扫码"
+	case errors.Is(err, kugou.ErrNoCopyright):
+		return "当前曲目无版权"
+	case errors.Is(err, kugou.ErrVIPOnly):
+		return "当前曲目需要 VIP"
+	case errors.Is(err, kugou.ErrURLExpired):
+		return "播放地址已过期，请重试"
+	case errors.Is(err, kugou.ErrNetwork):
+		return "网络失败，请检查连接后重试"
+	default:
+		return "播放中断，请检查网络或版权后重试"
+	}
 }
 
 func desktopState(s player.Status) desktop.State {
@@ -255,6 +377,11 @@ func (rt *desktopRuntime) Close() {
 	rt.closeOnce.Do(func() {
 		rt.stop()
 		rt.wg.Wait()
+		if rt.notifier != nil {
+			if err := rt.notifier.Close(); err != nil {
+				rt.log.logf("关闭桌面通知失败: %v", err)
+			}
+		}
 		if rt.svc != nil {
 			if err := rt.svc.Close(); err != nil {
 				rt.log.logf("关闭桌面集成失败: %v", err)

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/rinnki-L/kgo-tui/internal/desktop"
+	"github.com/rinnki-L/kgo-tui/internal/kugou"
 	"github.com/rinnki-L/kgo-tui/internal/player"
 )
 
@@ -63,5 +66,129 @@ func TestStartDesktopNilApp(t *testing.T) {
 func TestBuildVersionDefault(t *testing.T) {
 	if buildVersion != "0.1.0-dev" {
 		t.Fatalf("buildVersion 默认值被改动: %q", buildVersion)
+	}
+}
+
+type fakeNotifier struct {
+	mu     sync.Mutex
+	notes  []desktop.Notification
+	closes int
+}
+
+func (f *fakeNotifier) Notify(n desktop.Notification) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.notes = append(f.notes, n)
+}
+
+func (f *fakeNotifier) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closes++
+	return nil
+}
+
+func (f *fakeNotifier) snapshot() []desktop.Notification {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]desktop.Notification(nil), f.notes...)
+}
+
+func TestPlaybackErrorBody(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{nil, "请检查网络或版权后重试"},
+		{kugou.ErrNotLoggedIn, "登录已失效，请重新扫码"},
+		{kugou.ErrNoCopyright, "当前曲目无版权"},
+		{kugou.ErrVIPOnly, "当前曲目需要 VIP"},
+		{kugou.ErrURLExpired, "播放地址已过期，请重试"},
+		{kugou.ErrNetwork, "网络失败，请检查连接后重试"},
+		{errors.New("https://example.com/x?token=secret"), "播放中断，请检查网络或版权后重试"},
+	}
+	for _, c := range cases {
+		if got := playbackErrorBody(c.err); got != c.want {
+			t.Errorf("playbackErrorBody(%v) = %q, want %q", c.err, got, c.want)
+		}
+	}
+}
+
+func TestNotifyPlaybackOnlyOnErrorTransition(t *testing.T) {
+	fn := &fakeNotifier{}
+	rt := &desktopRuntime{notifier: fn}
+
+	// 首次看到 Playing 不应通知。
+	rt.notifyPlayback(player.PlayerState{Status: player.StatusPlaying})
+	if got := fn.snapshot(); len(got) != 0 {
+		t.Fatalf("首次状态不应发通知: %+v", got)
+	}
+
+	rt.notifyPlayback(player.PlayerState{Status: player.StatusError, Err: kugou.ErrNoCopyright})
+	notes := fn.snapshot()
+	if len(notes) != 1 {
+		t.Fatalf("Error 跃迁应发 1 条通知，得到 %d", len(notes))
+	}
+	if notes[0].Summary != "kgo-tui 播放失败" || notes[0].Body != "当前曲目无版权" {
+		t.Fatalf("通知内容 = %+v", notes[0])
+	}
+
+	// 持续 Error 不重复弹。
+	rt.notifyPlayback(player.PlayerState{Status: player.StatusError, Err: kugou.ErrNoCopyright})
+	if got := fn.snapshot(); len(got) != 1 {
+		t.Fatalf("持续 Error 不应重复通知，得到 %d", len(got))
+	}
+
+	// 暂停后再次失败应视为新的跃迁。
+	rt.notifyPlayback(player.PlayerState{Status: player.StatusPaused})
+	rt.notifyPlayback(player.PlayerState{Status: player.StatusError, Err: kugou.ErrNetwork})
+	if got := fn.snapshot(); len(got) != 2 {
+		t.Fatalf("第二次 Error 跃迁应发通知，得到 %d", len(got))
+	}
+}
+
+func TestPublishNotifiesTrackChangeOnlyWhenEnabled(t *testing.T) {
+	fn := &fakeNotifier{}
+	rt := &desktopRuntime{
+		notifier:  fn,
+		notifyCfg: desktop.NotificationConfig{EnableNotifications: true, NotifyTrackChange: true},
+	}
+	snapA := desktop.Snapshot{
+		HasTrack: true,
+		State:    desktop.StatePlaying,
+		Track:    desktop.Track{ID: "a", Title: "A"},
+	}
+	rt.Publish(snapA)
+	rt.Publish(snapA)
+	if got := fn.snapshot(); len(got) != 1 {
+		t.Fatalf("同一曲目只应通知一次，得到 %d", len(got))
+	}
+
+	// 暂停态下的曲目变化只记元数据，不发切歌通知。
+	rt.Publish(desktop.Snapshot{HasTrack: true, State: desktop.StatePaused, Track: desktop.Track{ID: "b", Title: "B"}})
+	if got := fn.snapshot(); len(got) != 1 {
+		t.Fatalf("暂停时不应发切歌通知，得到 %d", len(got))
+	}
+	rt.Publish(desktop.Snapshot{HasTrack: true, State: desktop.StatePlaying, Track: desktop.Track{ID: "b", Title: "B"}})
+	if got := fn.snapshot(); len(got) != 2 {
+		t.Fatalf("新曲目起播应通知，得到 %d", len(got))
+	}
+
+	// 关闭切歌通知后不再发。
+	fn2 := &fakeNotifier{}
+	rtOff := &desktopRuntime{notifier: fn2}
+	rtOff.Publish(snapA)
+	if got := fn2.snapshot(); len(got) != 0 {
+		t.Fatalf("默认关闭时不应发切歌通知，得到 %d", len(got))
+	}
+}
+
+func TestDesktopRuntimeCloseClosesNotifierOnce(t *testing.T) {
+	fn := &fakeNotifier{}
+	rt := &desktopRuntime{notifier: fn, log: &stderrLogger{}, stop: func() {}}
+	rt.Close()
+	rt.Close()
+	if fn.closes != 1 {
+		t.Fatalf("通知客户端 Close 调用 %d 次，应幂等 1 次", fn.closes)
 	}
 }
