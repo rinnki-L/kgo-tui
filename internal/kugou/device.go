@@ -79,6 +79,9 @@ func (d Device) Mid() string {
 
 // ComputeMid 按 GUID 计算 mid；合法 v4 会先取一次 MD5。
 func ComputeMid(guid string) string {
+	if strings.TrimSpace(guid) == "" {
+		return ""
+	}
 	fingerprint := guid
 	if IsUUIDv4(guid) {
 		fingerprint = MD5String(guid)
