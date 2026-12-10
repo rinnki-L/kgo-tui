@@ -1,20 +1,23 @@
 # v1 质量门禁与验收报告
 
-- 目标提交：`f24da3a feat(tui): 播放队列、沉浸页、歌词封面与频谱接入真实状态`（master）
-- 验证方式：在独立 worktree `/tmp/kgo-gate-head`（detached HEAD = `f24da3a`）上运行，避免工作区中其他代理的未提交改动污染结果。
+- 首轮目标：`f24da3a feat(tui): 播放队列、沉浸页、歌词封面与频谱接入真实状态`。
+- 最终交付：`dc49aba chore(qa): 加严 CI 门禁并提交 v1 质量验收报告`（包含并发代理的 `d3c48a8` 签名盐修复与 `b8ff3e5` 封面/启动提示）。
+- 验证方式：先在独立 worktree 验证 `f24da3a`，再在 `/tmp/kgo-gate-final`（detached HEAD = `dc49aba`）复跑全部门禁并做伪终端启动复测，避免工作区中未提交改动污染结果。
 - 环境：Linux x86_64，Go 1.27.4，i5-1240P，`GOPROXY=https://goproxy.cn,direct`，无真实酷狗账号、无真实声卡验收。
-- 结论：工程门禁全绿；**默认启动路径存在 P0 缺陷**（缺签名盐导致在线请求失败并泄露内部错误），另有文档漂移与限流文案丢失等问题，详见缺陷清单。
+- 结论：`f24da3a` 上工程门禁全绿但默认启动存在 P0 缺陷（缺签名盐）；该缺陷已由 `d3c48a8` 修复，`dc49aba` 复测门禁全绿。最终提交仍有一个高优先级登录态误判（匿名每日推荐被当成已登录）及文档漂移、限流文案丢失等问题，详见缺陷清单。
 
 ## 1. 全量门禁原始结果
 
 | 门禁 | 命令 | 结果 | 耗时 |
 | --- | --- | --- | --- |
-| 构建 | `go build ./...` | rc=0 | 1.078s |
-| 单测 | `go test ./... -count=1` | rc=0 | 5.517s |
-| 竞态 | `go test ./... -race -count=1` | rc=0 | 10.497s |
-| flaky 探测 | `go test ./... -count=3` | rc=0 | 13.929s |
+| 构建 | `go build ./...` | rc=0 | f24da3a 1.078s / dc49aba 1.347s |
+| 单测 | `go test ./... -count=1` | rc=0 | f24da3a 5.517s / dc49aba 5.909s |
+| 竞态 | `go test ./... -race -count=1` | rc=0 | f24da3a 10.497s / dc49aba 10.404s |
+| flaky 探测 | `go test ./... -count=3` | rc=0 | f24da3a 13.929s / dc49aba 14.811s |
 | vet | `go vet ./...` | rc=0 | <0.1s |
 | 格式 | `gofmt -l .` | 空输出 | — |
+
+`dc49aba` 的原始输出：`build rc=0`、`test1 rc=0`、`race rc=0`、`test3 rc=0`、`vet rc=0`、`gofmt` 空。
 
 `-count=3` 各包均通过；未观察到失败或重试。`-race` 覆盖 cmd/audio/config/imagecache/kugou/player/theme/tui 全部包。
 
@@ -24,16 +27,16 @@
 
 | 项 | 实测 | 预算/说明 | 判定 |
 | --- | --- | --- | --- |
-| 启动到首帧（120×40，伪终端，无会话） | 0.0446s（另两次 0.0415s / 0.0613s） | 网络/声卡不阻塞首帧 | 通过 |
-| 稳态 RSS（启动后 1s） | 26,416 kB（另两次 25,108 / 23,068 kB） | 待实测，不编数字 | 记录 |
-| 线程数（空闲） | 12（另一次 13） | — | 记录 |
-| 空闲 CPU（5s 均值） | 0.060s / 5s = 1.2% 单核 | 空闲 tick 应停止 | 偏高，见缺陷 M3 |
-| 二进制体积 | 15,421,984 B（约 14.7 MiB） | 待实测 | 记录 |
-| View 每帧（120×40 普通布局，空闲） | 881–909µs/op，184,127 B/op，1778 allocs/op | View 不分配大对象 | 偏高，见缺陷 M2 |
-| View 每帧（120×40 沉浸页） | 121µs/op，26,309 B/op，193 allocs/op | 60ms 帧节奏 | 通过 |
-| 频谱分析单次 | 62.8–111.8µs，0 allocs/op | 每 33ms 一次 | 通过（约 0.2–0.3% 单核） |
-| 频谱刷新率 | 33ms → 30.30fps | ≤30fps | 轻微越界，见缺陷 L1 |
-| 封面缓存命中 | 359ns/op（另一次 467ns），176 B/op，2 allocs/op | ~0.32µs/op | 轻微超预算，见缺陷 L2 |
+| 启动到首帧（120×40，伪终端，无会话） | dc49aba 0.0525s（f24da3a 0.0446s；另两次 0.0415/0.0613s） | 网络/声卡不阻塞首帧 | 通过 |
+| 稳态 RSS（启动后 1s） | dc49aba 31,644 kB（f24da3a 26,416 kB；另两次 25,108/23,068） | 待实测，不编数字 | 记录 |
+| 线程数（空闲） | dc49aba 15（f24da3a 12–13） | — | 记录 |
+| 空闲 CPU（5s 均值） | dc49aba 0.070s / 5s = 1.4% 单核（f24da3a 1.2%） | 空闲 tick 应停止 | 偏高，见缺陷 P3 |
+| 二进制体积 | dc49aba 15,441,088 B（约 14.7 MiB） | 待实测 | 记录 |
+| View 每帧（120×40 普通布局，空闲） | dc49aba 1.044ms/op，184,127 B/op，1778 allocs/op | View 不分配大对象 | 偏高，见缺陷 P2 |
+| View 每帧（120×40 沉浸页） | dc49aba 128µs/op，26,310 B/op，193 allocs/op | 60ms 帧节奏 | 通过 |
+| 频谱分析单次 | 68.0–111.8µs，0 allocs/op | 每 33ms 一次 | 通过（约 0.2–0.3% 单核） |
+| 频谱刷新率 | 33ms → 30.30fps | ≤30fps | 轻微越界，见缺陷 P3 |
+| 封面缓存命中 | dc49aba 364ns/op（f24da3a 359–467ns），176 B/op，2 allocs/op | ~0.32µs/op | 轻微超预算，见缺陷 P3 |
 
 ## 3. 并发与泄漏
 
@@ -44,14 +47,22 @@
 
 ## 4. 缺陷清单（按严重度）
 
-### P0 — 默认启动无签名盐，在线请求必失败并泄露内部错误
+### P0 — 默认启动无签名盐（f24da3a 已修复于 d3c48a8，保留记录）
 
-- 位置：`cmd/kgo-tui/assemble.go:171-176`（HEAD）
-- 复现：不设置 `KGO_SIGN_SALT/KGO_WEB_SALT/KGO_SIGN_KEY_SALT`，直接运行 `go run ./cmd/kgo-tui`（伪终端 120×40）。首屏状态栏出现：
+- 位置：`cmd/kgo-tui/assemble.go:171-176`（`f24da3a`）
+- 复现：不设置 `KGO_SIGN_SALT/KGO_WEB_SALT/KGO_SIGN_KEY_SALT`，在 `f24da3a` 上伪终端启动，首屏状态栏出现：
   `加载每日推荐失败：kugou: android 签名缺少盐值配置 · 按 r 重试`
-- 期望：未登录首屏应显示「需要登录后才能使用 · F5 扫码 · 8 账号页」，不显示内部实现错误；缺盐应作为装配警告，不向界面抛出。
-- 影响：无环境变量的默认安装，每日推荐/搜索/登录全部不可用；验收项“首次启动无会话时界面可用，所有页面给请先登录指引”实际失败；错误文案含 `kugou: android` 英文/内部术语。
-- 备注：验证时工作区中另一代理已新增 `internal/kugou/constants.go` 内嵌默认盐并修改此处；该改动**未包含在 `f24da3a`**，故按目标提交判失败。需要该代理的改动合入后复测启动路径。
+- 期望：未登录首屏不显示内部实现错误；缺盐应作为装配警告，不向界面抛出。
+- 修复：`d3c48a8 feat(kugou): 内嵌概念版 lite 默认签名盐` 已内嵌默认盐；在 `dc49aba` 复测，首屏不再出现该错误，在线每日推荐/资料请求可发出。**该 P0 在最终提交上关闭。**
+
+### P1 — 匿名每日推荐被误判为“已登录”，账号页短暂显示已登录
+
+- 位置：`internal/tui/pages.go:257`（`onDailyMsg` 成功即 `m.auth = authLoggedIn`）。
+- 复现（最终提交 `dc49aba`，全新 XDG 目录、无 session）：伪终端启动，2 秒内界面出现 `● 已登录`、`每日推荐 · 共 30 首`；切到 `8` 账号页显示「● 已登录 / 已登录用户 / ID：— / 正在刷新资料…」，随后资料刷新失败才翻回 `○ 未登录`。
+- 依据：`每日推荐` 接口在无 token 时仍返回了 30 首公开数据，TUI 把“数据成功”当成“登录成功”。
+- 期望：登录态只能由会话 / 资料接口的成功结果确认；匿名每日推荐成功不得把导航、账号页与状态栏标成已登录。否则首屏会谎报登录态，并影响退出登录、歌单/收藏入口判断。
+- 影响：验收项“首次启动无会话时界面可用，所有页面给请先登录指引”与“登录态始终一致”不满足；用户在登录态文案与真实可用能力之间被误导。
+- 建议：`onDailyMsg` 不再改 `auth`；仅在 `Profile`/会话恢复成功时置 `authLoggedIn`，或在装配时把已知无会话的初始 `auth` 设为 `authLoggedOut` 并跳过登录专属加载。
 
 ### P1 — 规格文档与实现漂移
 
@@ -69,24 +80,24 @@
 ### P2 — 兜底错误直接展示原始 `err.Error()`
 
 - 位置：`internal/tui/pages.go:212`。
-- 证据：P0 的实际首屏即通过该兜底把 `kugou: android 签名缺少盐值配置` 原样带进 UI。
+- 证据：`f24da3a` 的实际首屏即通过该兜底把 `kugou: android 签名缺少盐值配置` 原样带进 UI；最终提交仍保留 `return err.Error()`，未映射错误会继续原样上屏。
 - 影响：未映射错误码/服务端消息可能泄露英文原文、内部包名或技术细节，违反「不允许只显示错误码或英文原文」。建议兜底改为固定中文原因 + 可展开详情。
 
 ### P2 — 普通布局 View 每帧分配偏高
 
 - 位置：`internal/tui/model_test.go:283` 基准；热点 pprof：`strings.(*Builder).WriteString` 56%、`panel` 29%、`ansi.Style.Styled`。
-- 数字：882µs/op、184 KB/op、1778 allocs/op；按普通播放 250ms 帧节奏约 3.5 MB/s 分配，沉浸页反而只有 26 KB/帧。
+- 数字：dc49aba 1.044ms/op、184 KB/op、1778 allocs/op；按普通播放 250ms 帧节奏约 3.5 MB/s 分配，沉浸页反而只有 26 KB/帧。
 - 影响：不违反帧间隔预算，但违反「View 禁止分配大对象」的精神，GC 抖动风险随列表数据增长。建议缓存静态面板/边框、复用 Builder。
 
 ### P3 — 频谱 ticker 空闲也常驻，且 30.3fps 略超 30
 
 - 位置：`internal/player/engine.go:416-418`、`internal/player/spectrum.go:14`。
-- 证据：空闲 5s CPU 0.060s（1.2% 单核），进程 12 线程；`33ms` 周期 = 30.30fps。
+- 证据：dc49aba 空闲 5s CPU 0.070s（1.4% 单核），进程 15 线程；`33ms` 周期 = 30.30fps。
 - 影响：空闲不播放时仍有 30 次/秒唤醒；虽非 `tea.Tick`，但违背「空闲 tick 停止」的节能意图，且刷新率越界 0.3fps。建议无播放/无 tap 数据时挂起 ticker，或周期设 34ms。
 
 ### P3 — 封面缓存命中略超文档预算
 
-- 数字：359ns/op（另一次 467ns），文档 `~0.32µs`。差异可能含机器波动；建议文档标注区间或复核基准。
+- 数字：dc49aba 364ns/op（f24da3a 359–467ns），文档 `~0.32µs`。差异可能含机器波动；建议文档标注区间或复核基准。
 
 ### P3 — 已知未接线项（文档已标注，不计回归）
 
@@ -115,7 +126,8 @@
 | FM/探索 | — | — | — | — | 「未开放（phase 2）」 |
 
 - 日志脱敏抽查：`TestRedactTextRemovesSecretsAndQuery`、`TestLoggerWritesPrivateDailyRotatedFiles` 通过；token/cookie/qrcode/signature 与 URL query 均被替换，日志文件 0600、目录 0700。
-- 文案缺陷：P0 内部错误泄露、P1 限流文案丢失、P2 兜底原始错误（见上）。
+- 首次启动实测：加载态正常，但匿名每日推荐成功会把登录态误标为已登录（P1）；f24da3a 的缺盐内部错误已由 d3c48a8 修复。
+- 文案缺陷：P1 登录态误判、P1 限流文案丢失、P2 兜底原始错误（见上）。
 
 ## 6. v1 验收表
 
@@ -125,11 +137,11 @@
 
 | 验收项 | 结论 | 依据 |
 | --- | --- | --- |
-| 首次启动无会话界面可用，各页给请先登录 | **失败** | 伪终端实测首屏显示签名盐内部错误（P0）；`TestPlaylistsPageStates/未登录` 只覆盖歌单页 |
+| 首次启动无会话界面可用，各页给请先登录 | **最终提交失败**（f24da3a 另有 P0） | `dc49aba` 首屏匿名加载每日推荐并把导航/账号页标成 `● 已登录`，随后才回未登录（P1）；`TestPlaylistsPageStates/未登录` 只覆盖歌单页；f24da3a 的缺盐 P0 已由 d3c48a8 修复 |
 | 二维码过期原地刷新、轮询期间可切页 | 通过 | `TestQRExpiredCanRefreshInPlace`、`TestQRCancelledOnPageSwitchAndNoRepeatPoll`、`TestQRCancelWithEsc` |
 | 登录成功后昵称/每日/歌单刷新 | 通过 | `TestQRStateMachine`、`TestAccountSnapshots` |
 | 重启恢复会话；失效按未登录处理并说明原因 | 通过（单测） / **需真机**（真实 token 失效） | `TestAssembleValidSessionIsAuthenticated`、`TestSessionRoundTripAndPermission`、`TestRefreshSessionInvalidLoginClearsMemory` |
-| 退出登录确认、清数据、停轮询 | 通过 | `TestLogoutConfirmClearsLoggedInData`、`TestCloseCancelsBackgroundRefresh` |
+| 退出登录确认、清数据、停轮询 | 通过（单测） / 受 P1 登录态误判影响 | `TestLogoutConfirmClearsLoggedInData`、`TestCloseCancelsBackgroundRefresh`；匿名启动时 F9 面向错误登录态 |
 
 ### 搜索与浏览
 
