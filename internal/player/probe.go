@@ -1,0 +1,285 @@
+package player
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"time"
+)
+
+// mediaInfo 是从文件头探出的播放所需元数据。
+type mediaInfo struct {
+	kind       string // "mp3" / "flac"
+	sampleRate int
+	channels   int
+	duration   time.Duration
+	dataStart  int64 // 第一个音频帧的字节偏移（MP3 跳过 ID3）
+}
+
+// frameHeader 是 MP3 帧头中与定位相关的字段。
+type frameHeader struct {
+	version    int // 1 / 2 / 25
+	bitrate    int // kbps
+	sampleRate int
+	channels   int
+	samples    int // 每帧采样数
+	pad        int
+}
+
+// probe 读取流头部判断格式、采样率、声道与时长，随后把游标复位到 0。
+// 探测只读取头部（ID3 可能较大，会按标签长度跳过），不等待整首下载。
+func probe(s *byteStream, hint string) (mediaInfo, error) {
+	var head [4]byte
+	if _, err := s.Seek(0, io.SeekStart); err != nil {
+		return mediaInfo{}, err
+	}
+	if _, err := io.ReadFull(s, head[:]); err != nil {
+		return mediaInfo{}, fmt.Errorf("player: 读取音频头失败: %w", err)
+	}
+	var (
+		info mediaInfo
+		err  error
+	)
+	switch {
+	case string(head[:]) == "fLaC":
+		info, err = probeFLAC(s)
+	case string(head[:3]) == "ID3" || (head[0] == 0xFF && head[1]&0xE0 == 0xE0):
+		info, err = probeMP3(s)
+	case hint == "flac":
+		info, err = probeFLAC(s)
+	case hint == "mp3":
+		info, err = probeMP3(s)
+	default:
+		return mediaInfo{}, ErrUnsupportedFormat
+	}
+	if err != nil {
+		return mediaInfo{}, err
+	}
+	if _, err := s.Seek(0, io.SeekStart); err != nil {
+		return mediaInfo{}, err
+	}
+	if info.sampleRate <= 0 || info.channels <= 0 || info.channels > 2 {
+		return mediaInfo{}, ErrUnsupportedFormat
+	}
+	return info, nil
+}
+
+// probeFLAC 读取 STREAMINFO 元数据块。时长由总采样数与采样率精确得出。
+func probeFLAC(s *byteStream) (mediaInfo, error) {
+	if _, err := s.Seek(4, io.SeekStart); err != nil {
+		return mediaInfo{}, err
+	}
+	var hdr [4]byte
+	for {
+		if _, err := io.ReadFull(s, hdr[:]); err != nil {
+			return mediaInfo{}, fmt.Errorf("player: 读取 FLAC 元数据失败: %w", err)
+		}
+		last := hdr[0]&0x80 != 0
+		typ := hdr[0] & 0x7F
+		length := int64(hdr[1])<<16 | int64(hdr[2])<<8 | int64(hdr[3])
+		if typ == 0 && length >= 34 {
+			var si [34]byte
+			if _, err := io.ReadFull(s, si[:]); err != nil {
+				return mediaInfo{}, fmt.Errorf("player: 读取 STREAMINFO 失败: %w", err)
+			}
+			packed := binary.BigEndian.Uint64(si[10:18])
+			rate := int(packed >> 44)
+			channels := int((packed>>41)&0x7) + 1
+			total := int64(packed & ((1 << 36) - 1))
+			d := time.Duration(0)
+			if rate > 0 {
+				d = time.Duration(total) * time.Second / time.Duration(rate)
+			}
+			return mediaInfo{kind: "flac", sampleRate: rate, channels: channels, duration: d}, nil
+		}
+		if _, err := s.Seek(length, io.SeekCurrent); err != nil {
+			return mediaInfo{}, err
+		}
+		if last {
+			return mediaInfo{}, ErrUnsupportedFormat
+		}
+	}
+}
+
+// id3End 计算 ID3v2 标签结束偏移；没有标签时返回 0。
+func id3End(s *byteStream) (int64, error) {
+	if _, err := s.Seek(0, io.SeekStart); err != nil {
+		return 0, err
+	}
+	var h [10]byte
+	if _, err := io.ReadFull(s, h[:]); err != nil {
+		return 0, nil // 文件太短交给后续探测报错
+	}
+	if string(h[:3]) != "ID3" {
+		return 0, nil
+	}
+	size := int64(h[6]&0x7F)<<21 | int64(h[7]&0x7F)<<14 | int64(h[8]&0x7F)<<7 | int64(h[9]&0x7F)
+	end := 10 + size
+	if h[5]&0x10 != 0 { // footer
+		end += 10
+	}
+	return end, nil
+}
+
+// probeMP3 跳到 ID3 之后找第一帧，尽量从 Xing/Info 或 CBR 比特率得到时长。
+func probeMP3(s *byteStream) (mediaInfo, error) {
+	start, err := id3End(s)
+	if err != nil {
+		return mediaInfo{}, err
+	}
+	if _, err := s.Seek(start, io.SeekStart); err != nil {
+		return mediaInfo{}, err
+	}
+	off, fh, err := scanMP3(s)
+	if err != nil {
+		return mediaInfo{}, err
+	}
+	info := mediaInfo{
+		kind:       "mp3",
+		sampleRate: fh.sampleRate,
+		channels:   fh.channels,
+	}
+	if frames, ok := mp3XingFrames(s, off, fh); ok && fh.sampleRate > 0 {
+		info.duration = time.Duration(int64(frames)*int64(fh.samples)) * time.Second / time.Duration(fh.sampleRate)
+	} else if fh.bitrate > 0 {
+		size, _ := s.downloaded()
+		if size > off {
+			bits := (size - off) * 8
+			info.duration = time.Duration(bits/1000) * time.Second / time.Duration(fh.bitrate)
+		}
+	}
+	info.dataStart = off
+	return info, nil
+}
+
+// scanMP3 从当前游标向后寻找第一个合法帧头，并把游标留在帧首。
+// 按块读取，避免对每个字节都 Seek；最大扫描 256KiB。
+func scanMP3(s *byteStream) (int64, frameHeader, error) {
+	start, err := s.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, frameHeader{}, err
+	}
+	chunk := make([]byte, 4096)
+	tail := make([]byte, 0, 3)
+	base := start
+	for scanned := int64(0); scanned < 256<<10; {
+		n, rerr := s.Read(chunk)
+		if n > 0 {
+			// 保留上一块末尾 3 字节，拼上新数据后按绝对偏移搜索。
+			tailLen := len(tail)
+			joined := make([]byte, 0, tailLen+n)
+			joined = append(joined, tail...)
+			joined = append(joined, chunk[:n]...)
+			for i := 0; i+4 <= len(joined); i++ {
+				if joined[i] != 0xFF || joined[i+1]&0xE0 != 0xE0 {
+					continue
+				}
+				if fh, ok := parseMP3Header(joined[i : i+4]); ok {
+					abs := base - int64(tailLen) + int64(i)
+					if _, err := s.Seek(abs, io.SeekStart); err != nil {
+						return 0, frameHeader{}, err
+					}
+					return abs, fh, nil
+				}
+			}
+			base += int64(n)
+			scanned += int64(n)
+			if len(joined) >= 3 {
+				tail = append(tail[:0], joined[len(joined)-3:]...)
+			} else {
+				tail = append(tail[:0], joined...)
+			}
+		}
+		if rerr != nil {
+			if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+				break
+			}
+			return 0, frameHeader{}, rerr
+		}
+	}
+	return 0, frameHeader{}, fmt.Errorf("player: 找不到 MP3 帧: %w", ErrUnsupportedFormat)
+}
+
+var mp3BitrateV1 = [16]int{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0}
+var mp3BitrateV2 = [16]int{0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0}
+
+var mp3RatesV1 = [3]int{44100, 48000, 32000}
+var mp3RatesV2 = [3]int{22050, 24000, 16000}
+var mp3RatesV25 = [3]int{11025, 12000, 8000}
+
+// parseMP3Header 解析 4 字节 MPEG Layer III 帧头。
+func parseMP3Header(b []byte) (frameHeader, bool) {
+	if len(b) < 4 || b[0] != 0xFF || b[1]&0xE0 != 0xE0 {
+		return frameHeader{}, false
+	}
+	verBits := (b[1] >> 3) & 0x3
+	layer := (b[1] >> 1) & 0x3
+	brIdx := (b[2] >> 4) & 0xF
+	srIdx := (b[2] >> 2) & 0x3
+	pad := int((b[2] >> 1) & 0x1)
+	mode := (b[3] >> 6) & 0x3
+	if layer != 1 || brIdx == 0 || brIdx == 15 || srIdx == 3 || verBits == 1 {
+		return frameHeader{}, false
+	}
+	var version int
+	var bitrates *[16]int
+	var rates *[3]int
+	var samples int
+	switch verBits {
+	case 3:
+		version, bitrates, rates, samples = 1, &mp3BitrateV1, &mp3RatesV1, 1152
+	case 2:
+		version, bitrates, rates, samples = 2, &mp3BitrateV2, &mp3RatesV2, 576
+	case 0:
+		version, bitrates, rates, samples = 25, &mp3BitrateV2, &mp3RatesV25, 576
+	}
+	channels := 2
+	if mode == 3 {
+		channels = 1
+	}
+	br := bitrates[brIdx]
+	if br == 0 {
+		return frameHeader{}, false
+	}
+	return frameHeader{
+		version:    version,
+		bitrate:    br,
+		sampleRate: rates[srIdx],
+		channels:   channels,
+		samples:    samples,
+		pad:        pad,
+	}, true
+}
+
+// mp3XingFrames 查找帧首部的 Xing/Info 计数；VBR 文件用它得到精确时长。
+func mp3XingFrames(s *byteStream, frameOff int64, fh frameHeader) (int, bool) {
+	sideInfo := 32
+	if fh.channels == 1 {
+		sideInfo = 17
+	}
+	if fh.version != 1 {
+		sideInfo = 17
+		if fh.channels == 1 {
+			sideInfo = 9
+		}
+	}
+	if _, err := s.Seek(frameOff+4+int64(sideInfo), io.SeekStart); err != nil {
+		return 0, false
+	}
+	var tag [8]byte
+	if _, err := io.ReadFull(s, tag[:]); err != nil {
+		return 0, false
+	}
+	if string(tag[:4]) != "Xing" && string(tag[:4]) != "Info" {
+		return 0, false
+	}
+	flags := binary.BigEndian.Uint32(tag[4:])
+	if flags&0x1 == 0 {
+		return 0, false
+	}
+	var b [4]byte
+	if _, err := io.ReadFull(s, b[:]); err != nil {
+		return 0, false
+	}
+	return int(binary.BigEndian.Uint32(b[:])), true
+}
