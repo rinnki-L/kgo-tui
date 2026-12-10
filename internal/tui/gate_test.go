@@ -80,6 +80,18 @@ func BenchmarkModelViewImmersive(b *testing.B) {
 	}
 }
 
+// BenchmarkModelViewNarrow 记录窄屏（无导航栏、两行条目）普通布局每帧分配，
+// 与 BenchmarkModelView 一起防止宽屏优化以窄屏退化为代价。
+func BenchmarkModelViewNarrow(b *testing.B) {
+	m := New(player.NewFake())
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
+	m = next.(Model)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = m.View()
+	}
+}
+
 // TestExplorePageNoFakeData 是 phase 2 边界：探索发现已接线，未注入数据层时
 // 只显示「数据服务未接入」，不能出现示例卡片、示例歌单或假交互。
 func TestExplorePageNoFakeData(t *testing.T) {
