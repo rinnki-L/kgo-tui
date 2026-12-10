@@ -9,6 +9,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/ebitengine/oto/v3 v3.5.1
 	github.com/gopxl/beep/v2 v2.1.1
+	golang.org/x/image v0.40.0
 )
 
 require (
