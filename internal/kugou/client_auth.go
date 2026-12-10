@@ -51,7 +51,10 @@ type SessionInfo struct {
 
 // LoginQR 获取二维码 key 并拼出 H5 登录 URL。
 // 参数按概念版客户端：appid=1001、type=1、plat=4、srcappid=2919，web 签名。
+// qrcode_txt 里的 appid 与二维码 URL 里的 appid 都用本客户端平台 appid（概念版 3116）：
+// 服务端返回的 qrcode_img 证实两者是同一个值，缺 appid 时 H5 登录页无法完成授权。
 func (c *Client) LoginQR(ctx context.Context) (QRChallenge, error) {
+	appID := c.cfg.AppID
 	resp, err := c.Do(ctx, &Request{
 		Method: http.MethodGet,
 		URL:    loginUserBaseURL + "/v2/qrcode",
@@ -59,7 +62,7 @@ func (c *Client) LoginQR(ctx context.Context) (QRChallenge, error) {
 			{Key: "appid", Value: 1001},
 			{Key: "type", Value: 1},
 			{Key: "plat", Value: 4},
-			{Key: "qrcode_txt", Value: qrLoginPage + "?appid=1005&"},
+			{Key: "qrcode_txt", Value: qrLoginPage + "?appid=" + appID + "&"},
 			{Key: "srcappid", Value: 2919},
 		},
 		Sign: SignWeb,
@@ -80,7 +83,7 @@ func (c *Client) LoginQR(ctx context.Context) (QRChallenge, error) {
 	}
 	return QRChallenge{
 		Key:       key,
-		URL:       qrLoginPage + "?qrcode=" + key,
+		URL:       qrLoginPage + "?appid=" + appID + "&qrcode=" + key,
 		ExpiresAt: c.cfg.Now().Add(qrTTL),
 	}, nil
 }

@@ -104,8 +104,8 @@ kgo-tui 持久化：GUID/DEV/MAC/WEBGL/dfid 写入 `~/.config/kgo-tui/device.jso
 
 ### 5.1 扫码登录（v1 主路径）
 
-1. `GET https://login-user.kugou.com/v2/qrcode`（上游路由 `/login/qr/key`）：生成二维码 key（响应 `data.qrcode`）。上游用 `appid=1001`、`type=1`、`plat=4`、`srcappid=2919`，web 签名。
-2. 本地渲染二维码：内容是 `https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=<key>`。上游 `login_qr_create` 只是本地生成图片，不发请求；终端里用 QR 库直接画，不必请求该接口。
+1. `GET https://login-user.kugou.com/v2/qrcode`（上游路由 `/login/qr/key`）：生成二维码 key（响应 `data.qrcode`，另含可直接用的 `data.qrcode_img`）。请求用 `appid=1001`、`type=1`、`plat=4`、`srcappid=2919`，web 签名；`qrcode_txt=https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=<平台 appid>&`，概念版平台 appid 为 `3116`（标准版 `1005`）。
+2. 本地渲染二维码：内容是 `https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=<平台 appid>&qrcode=<key>`。**`appid` 不能省**——服务端返回的 `qrcode_img` 解码结果就是这条完整 URL；缺 `appid` 时手机扫码进入 H5 登录页后无法完成授权（上游 `login_qr_create` 生成的 URL 缺该参数，属上游缺陷，不能照抄）。终端直接用 QR 库编码该 URL，不必请求 `login/qr/create`。
 3. 轮询 `GET https://login-user.kugou.com/v2/get_userinfo_qrcode`（上游路由 `/login/qr/check`）：`plat=4`、`appid=3116`（标准版 1005）、`srcappid=2919`、`qrcode=<key>`、`dev=<KUGOU_API_DEV>`，web 签名。状态机：`0` 过期、`1` 待扫码、`2` 已扫码待确认、`4` 授权成功。
 4. `status=4` 时响应 `data.token`/`data.userid`；上游同时把这俩写入 Set-Cookie。Go 侧直接读 body，保存会话。
 5. 轮询间隔 1.5–2 秒，`0` 立即停止并提示重新生成；网络错误退避，但不能无限重试。整个流程是只读，允许自动重试轮询，**不要自动重试登录提交**。
@@ -134,7 +134,7 @@ kgo-tui 持久化：GUID/DEV/MAC/WEBGL/dfid 写入 `~/.config/kgo-tui/device.jso
 | 页面/用途 | 方法 | host+path（含 x-router） | 关键参数 | 需要的登录/设备态 | 关键返回字段 | 备注 |
 |---|---|---|---|---|---|---|
 | 设备·注册 dfid | POST | `userservice.kugou.com/risk/v3/r_register_dev` | `part=1`、`platid=1`、`p=RSA({aes,uid,token})`；body=AES 密文 | 设备 | `data.dfid` | 请求前必须注册；写操作失败不重试 |
-| 登录·二维码 key | GET | `login-user.kugou.com/v2/qrcode` | `appid=1001`、`type=1`、`plat=4`、`qrcode_txt`、`srcappid=2919` | 设备 | `data.qrcode` | web 签名 |
+| 登录·二维码 key | GET | `login-user.kugou.com/v2/qrcode` | `appid=1001`、`type=1`、`plat=4`、`qrcode_txt`（含平台 appid 3116）、`srcappid=2919` | 设备 | `data.qrcode`、`data.qrcode_img` | web 签名；二维码 URL 必须带 `appid` |
 | 登录·二维码轮询 | GET | `login-user.kugou.com/v2/get_userinfo_qrcode` | `plat=4`、`appid=3116`（标准版 1005）、`srcappid=2919`、`qrcode`、`dev` | 设备 | `data.status`（0/1/2/4）；4 时 `data.token/userid` | web 签名；1.5–2s 轮询 |
 | 登录·二维码授权 | POST | `login-user.kugou.com/v2/scan` → `/v2/authorize` | body `plat,userid,token,qrcode,type=1`；query `appid,srcappid,clientver` | 已登录 | `status`、`data.userid` | 给别的设备授权，非本机登录 |
 | 登录·发短信 | POST | `login.user.kugou.com/v7/send_mobile_code` | `businessid=5`、`mobile`、`plat=3` | 设备 | `status` | 60s 节流 |

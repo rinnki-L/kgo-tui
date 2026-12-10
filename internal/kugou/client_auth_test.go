@@ -42,7 +42,7 @@ func TestLoginQrKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ch.Key != "QR-KEY-1" || !strings.Contains(ch.URL, "qrcode=QR-KEY-1") {
+	if ch.Key != "QR-KEY-1" || !strings.Contains(ch.URL, "?appid=3116&qrcode=QR-KEY-1") {
 		t.Fatalf("二维码 = %+v", ch)
 	}
 	if ch.ExpiresAt.IsZero() {
@@ -54,7 +54,7 @@ func TestLoginQrKey(t *testing.T) {
 		"type":       "1",
 		"plat":       "4",
 		"srcappid":   "2919",
-		"qrcode_txt": qrLoginPage + "?appid=1005&",
+		"qrcode_txt": qrLoginPage + "?appid=3116&",
 	}
 	for k, v := range want {
 		if q.Get(k) != v {
