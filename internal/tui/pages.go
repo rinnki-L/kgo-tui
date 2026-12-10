@@ -544,6 +544,7 @@ func (m *Model) playSelected() tea.Cmd {
 	}
 	m.playGen++
 	m.advancing = false
+	m.detachFM()
 	m.clearMediaForSwitch()
 	m.nowSong = song
 	m.nowPlaying = ""
@@ -586,6 +587,7 @@ func (m *Model) playQueueCurrent() tea.Cmd {
 func (m *Model) startQueueCurrent(song kugou.Song) tea.Cmd {
 	m.playGen++
 	m.advancing = false
+	m.detachFM()
 	m.clearMediaForSwitch()
 	m.nowSong = song
 	m.nowPlaying = ""
@@ -661,7 +663,7 @@ func (m *Model) skipTrack(delta int) tea.Cmd {
 
 // pollTrackEnd 在帧 tick 里识别自然播完：上一帧在播、现在暂停且到达结尾。
 func (m *Model) pollTrackEnd() tea.Cmd {
-	if m.playback == nil || m.queue == nil || m.nowPlaying == "" || m.advancing {
+	if m.playback == nil || m.nowPlaying == "" || m.advancing {
 		return nil
 	}
 	cur := m.playback.State()
@@ -670,6 +672,16 @@ func (m *Model) pollTrackEnd() tea.Cmd {
 	if prev.Status != player.StatusPlaying ||
 		cur.Status != player.StatusPaused ||
 		cur.Duration <= 0 || cur.Position < cur.Duration {
+		return nil
+	}
+	// 私人 FM 有独立游标：自然播完推进 FM，而不是推进旧队列。
+	if m.fm.active && m.fm.hasCurrent && m.fm.current.Hash == m.nowPlaying {
+		if m.fm.endHandled || m.fm.loading {
+			return nil
+		}
+		return m.fmAutoNext()
+	}
+	if m.queue == nil {
 		return nil
 	}
 	return m.autoNext()

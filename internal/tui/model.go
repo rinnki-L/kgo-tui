@@ -76,7 +76,7 @@ func (p Page) Title() string {
 
 // Phase2 表示该页在 v1 不验收，入口显示未开放。
 func (p Page) Phase2() bool {
-	return p == PageFM || p == PageExplore
+	return p == PageExplore
 }
 
 // ModalKind 是模态类型。壳层实现退出确认、帮助、搜索窗、登录引导与歌单写操作。
@@ -341,6 +341,10 @@ type Model struct {
 	// liked 按 Hash 维护收藏态，跨页面与播放栏共享；缺失时回退到 Song.Liked。
 	liked map[string]bool
 
+	// 私人 FM 会话；离开页面后仍继续播放并自动续播。
+	fm           fmState
+	fmReturnPage Page
+
 	// 播放器上一帧快照，用于识别自然播完；advancing 防止同一次结束重复推进。
 	lastPlayer player.PlayerState
 	advancing  bool
@@ -389,6 +393,7 @@ func New(pb player.Playback, opts ...Option) Model {
 		queue:    player.NewQueue(),
 		lyrics:   map[string][]kugou.LyricLine{},
 		liked:    map[string]bool{},
+		fm:       fmState{mode: kugou.FMModeNormal},
 	}
 	m.imageCache = imagecache.New(imagecache.Options{})
 	m.styles = m.theme.Styles()
@@ -597,6 +602,10 @@ func (m *Model) switchPage(p Page) {
 	if p < PageDaily || p > PageAccount {
 		return
 	}
+	// 进入 FM 前记下来源页，Esc/q 返回时用；FM 播放不因此中断。
+	if p == PageFM && m.page != PageFM {
+		m.fmReturnPage = m.page
+	}
 	// 切页即停扫码轮询，避免后台继续请求；回账号页需重新 F5。
 	if p != PageAccount && m.qr.active {
 		m.qrGen++
@@ -657,6 +666,9 @@ func (m *Model) setPageStatus() {
 		return
 	case m.page == PageQueue:
 		m.queueStatus()
+		return
+	case m.page == PageFM:
+		m.status = m.fmStatusText()
 		return
 	case m.page == PageSettings:
 		m.settingsEnterStatus()

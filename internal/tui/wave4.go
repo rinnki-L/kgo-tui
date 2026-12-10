@@ -270,6 +270,10 @@ func (m Model) coverCells() (int, int) {
 		s := m.immersiveScene()
 		return s.coverW, s.coverH
 	}
+	if m.page == PageFM {
+		s := m.fmScene(max(0, m.layout.ContentWidth-2), m.contentInnerHeight())
+		return s.coverW, s.coverH
+	}
 	if m.layout.RightVisible {
 		return rightCoverW, rightCoverH
 	}
@@ -606,6 +610,19 @@ func (m Model) viewImages() []tea.Image {
 					Key:    m.cover.key,
 					X:      sc.coverX,
 					Y:      sc.coverY,
+					Width:  sc.coverW,
+					Height: sc.coverH,
+					Fit:    tea.FitContain,
+				})
+			}
+		} else if m.page == PageFM {
+			sc := m.fmScene(max(0, m.layout.ContentWidth-2), m.contentInnerHeight())
+			if sc.coverW > 0 && sc.coverH > 0 {
+				imgs = append(imgs, tea.Image{
+					Image:  m.cover.img,
+					Key:    m.cover.key,
+					X:      m.layout.NavWidth + 1 + sc.coverX,
+					Y:      1 + sc.coverY,
 					Width:  sc.coverW,
 					Height: sc.coverH,
 					Fit:    tea.FitContain,

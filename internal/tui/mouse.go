@@ -143,6 +143,23 @@ func (m Model) hitRegions() hitTable {
 		})
 	}
 
+	// 私人 FM 卡片：进度条与播放/暂停按钮使用统一命中类型。
+	if m.page == PageFM && !m.immersive && l.ContentWidth > 0 && l.TopHeight > 2 {
+		sc := m.fmScene(l.ContentWidth-2, l.TopHeight-2)
+		xb := l.NavWidth + 1
+		yb := 1
+		if sc.hasBar && sc.barW > 0 {
+			hits = append(hits, hitRegion{
+				kind: hitProgress, x0: xb + sc.barX, y0: yb + sc.barY, w: sc.barW, h: 1,
+			})
+		}
+		if sc.playW > 0 {
+			hits = append(hits, hitRegion{
+				kind: hitPlayPause, x0: xb + sc.playX, y0: yb + sc.playY, w: sc.playW, h: 1,
+			})
+		}
+	}
+
 	// 播放栏：播放/暂停、进度条、音量、帮助。
 	if l.BottomHeight >= 2 && l.Width >= 2 {
 		innerW := l.Width - 2

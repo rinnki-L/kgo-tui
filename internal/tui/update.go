@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/rinnki-L/kgo-tui/internal/kugou"
 	"github.com/rinnki-L/kgo-tui/internal/player"
 )
 
@@ -60,6 +61,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case trackEndMsg:
 		return m, m.onTrackEndMsg(msg)
+
+	case fmTuneMsg:
+		return m, m.onFMTuneMsg(msg)
+
+	case fmNextMsg:
+		return m, m.onFMNextMsg(msg)
+
+	case fmPlayMsg:
+		return m, m.onFMPlayMsg(msg)
+
+	case fmFeedbackMsg:
+		return m, m.onFMFeedbackMsg(msg)
+
+	case fmReportMsg:
+		// ReportPlay 是写操作；失败不打断播放，也不自动重试。
+		return m, nil
 
 	case lyricMsg:
 		m.onLyricMsg(msg)
@@ -151,6 +168,13 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.page == PageAccount && m.qr.active && (k == "esc" || k == "q") {
 		m.cancelQR()
 		return m, nil
+	}
+
+	// 私人 FM 页面键：Esc/q 返回来源页，n/b/m/d/f/r/Enter 是 FM 语义。
+	if m.page == PageFM {
+		if cmd, handled := m.handleFMKey(k); handled {
+			return m, cmd
+		}
 	}
 
 	// 3) 返回栈：Esc / Backspace / q 调用同一套返回逻辑。
@@ -425,6 +449,28 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.pageEntryCmd()
 	}
 	return m, nil
+}
+
+// handleFMKey 处理私人 FM 页面键；返回 handled=false 的按键继续走全局层。
+func (m *Model) handleFMKey(k string) (tea.Cmd, bool) {
+	switch k {
+	case "esc", "q":
+		m.leaveFM()
+		return nil, true
+	case "n":
+		return m.fmNext(), true
+	case "b", "r":
+		return m.tuneFM(), true
+	case "m":
+		return m.fmCycleChannel(), true
+	case "d":
+		return m.fmFeedback(kugou.FMActionDislike), true
+	case "f":
+		return m.fmFeedback(kugou.FMActionLike), true
+	case "enter":
+		return m.fmRetry(), true
+	}
+	return nil, false
 }
 
 func (m Model) handleImmersiveKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -822,6 +868,10 @@ func (m *Model) togglePlay() tea.Cmd {
 		_ = m.playback.Pause()
 		m.status = "已暂停 · Space 继续"
 		return m.ensureTick()
+	}
+	// FM 起播失败后 Space 重试当前推荐，而不是去碰旧的播放队列。
+	if m.page == PageFM && m.fm.active && m.fm.hasCurrent && m.nowPlaying == "" {
+		return m.fmStartPlay(m.fm.current)
 	}
 	// 队列指针停在待播项（如移除当前项后）：Space 从该曲目重新起播，
 	// 而不是恢复已经失效的旧音频。

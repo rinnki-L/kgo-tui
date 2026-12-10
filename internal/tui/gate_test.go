@@ -80,11 +80,11 @@ func BenchmarkModelViewImmersive(b *testing.B) {
 	}
 }
 
-// TestPhase2PagesShowNotOpen 是波 5 边界：私人 FM/探索发现必须是「未开放」，
-// 不能出现示例曲目、假卡片或假交互。
+// TestPhase2PagesShowNotOpen 是波 5 边界：探索发现仍是「未开放」，
+// 不能出现示例曲目、假卡片或假交互。私人 FM 已在 phase 2 实现。
 func TestPhase2PagesShowNotOpen(t *testing.T) {
 	m := newSized(t, 120, 40)
-	for _, key := range []rune{'2', '3'} {
+	for _, key := range []rune{'3'} {
 		next, _ := press(t, m, keyPress(key, string(key)))
 		m = next
 		frame := plainContent(m.View())

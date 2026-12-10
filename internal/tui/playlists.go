@@ -116,6 +116,16 @@ func removeSongCmd(api kugou.MusicAPI, pl kugou.Playlist, song kugou.Song, index
 // pageEntryCmd 在切入歌单/账号页时按需发起首次加载。
 func (m *Model) pageEntryCmd() tea.Cmd {
 	switch m.page {
+	case PageFM:
+		// 进入即拉取并自动起播；已在播放/调频中则保留当前会话。
+		if m.api == nil || m.auth == authLoggedOut || m.fm.loading {
+			return nil
+		}
+		if m.fm.active && m.fm.hasCurrent {
+			// 从其他页返回时按 FM 卡片尺寸重新取封面。
+			return m.refreshCover(m.nowSong)
+		}
+		return m.tuneFM()
 	case PagePlaylists:
 		if m.api == nil || m.playlistsLoaded || m.playlistsLoading || m.auth == authLoggedOut {
 			return nil

@@ -139,6 +139,8 @@ func (m Model) renderContent(h int) string {
 		if n := m.listCount(); n > 0 {
 			title += fmt.Sprintf(" · 共 %d 首", n)
 		}
+	case PageFM:
+		title += " · 频道 " + fmModeLabel(m.fm.mode)
 	}
 
 	lines := m.contentLines(innerW, innerH)
@@ -165,6 +167,8 @@ func (m Model) contentLines(innerW, innerH int) []string {
 		return m.settingsLines(innerW, innerH)
 	case m.page == PageAccount:
 		return m.accountLines(innerW, innerH)
+	case m.page == PageFM:
+		return m.fmContentLines(innerW, innerH)
 	case m.page.Phase2():
 		return []string{
 			m.page.Title() + " 未开放",
@@ -593,6 +597,14 @@ func (m Model) renderModalBox(mod Modal, w int) string {
 				pad("c 收藏    a 下一首    / 重新搜索", textBG),
 				pad("r 重试上次搜索    ↑/↓ j/k 选择", textBG),
 				pad("1–8 切页    Tab 切换焦点    ? 帮助", textBG),
+				pad("任意键关闭", m.stylesForBG(bg)),
+			}
+		case PageFM:
+			lines = []string{
+				pad("Space 播放/暂停    n 下一首    b/r 换一批", textBG),
+				pad("f 喜欢    d 不喜欢    m 切换频道    +/− 音量", textBG),
+				pad("Enter 重试    i 沉浸页    Esc/q 返回", textBG),
+				pad("1–8 切页    ? 帮助", textBG),
 				pad("任意键关闭", m.stylesForBG(bg)),
 			}
 		default:
