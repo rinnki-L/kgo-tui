@@ -309,13 +309,35 @@ func (s *AccountStore) Switch(userID string) error {
 	}
 
 	a.ActiveUserID = userID
+	previous := a
+	previous.ActiveUserID = ""
+	// 记录旧激活指针，写入失败时回滚，避免磁盘上的激活账号与数据层不一致。
+	if old, ok := s.readActive(); ok {
+		previous.ActiveUserID = old
+	}
 	if err := s.write(a); err != nil {
 		return err
 	}
 	if s.legacyPath == "" {
 		return nil
 	}
-	return SaveSession(s.legacyPath, sess)
+	if err := SaveSession(s.legacyPath, sess); err != nil {
+		// 镜像会话写失败时账号列表已改；回滚到旧激活指针，保持磁盘状态一致。
+		if rbErr := s.write(previous); rbErr != nil {
+			return fmt.Errorf("%w（回滚激活账号失败: %v）", err, rbErr)
+		}
+		return err
+	}
+	return nil
+}
+
+// readActive 读取当前激活指针，供回滚使用；列表损坏时视为没有旧指针。
+func (s *AccountStore) readActive() (string, bool) {
+	a, _, err := s.read()
+	if err != nil {
+		return "", false
+	}
+	return a.ActiveUserID, a.ActiveUserID != ""
 }
 
 // Remove 删除账号及其会话文件。删除激活账号时清空激活指针并清掉旧

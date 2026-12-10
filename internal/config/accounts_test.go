@@ -177,6 +177,35 @@ func TestAccountStoreSwitchMirrorsLegacySession(t *testing.T) {
 	}
 }
 
+func TestAccountStoreSwitchRollsBackOnLegacyMirrorFailure(t *testing.T) {
+	store, legacy := newTestAccountStore(t)
+	a := Session{Token: "token-a", UserID: "1", Nickname: "A", SavedAt: time.Now()}
+	b := Session{Token: "token-b", UserID: "2", Nickname: "B", SavedAt: time.Now()}
+	if err := store.Save(a); err != nil {
+		t.Fatalf("Save A: %v", err)
+	}
+	if err := store.Save(b); err != nil {
+		t.Fatalf("Save B: %v", err)
+	}
+	// 让旧 session.json 镜像写入必然失败：把目标路径换成目录。
+	if err := os.Remove(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Switch("1"); err == nil {
+		t.Fatal("镜像写入失败时 Switch 应报错")
+	}
+	after, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ActiveUserID != "2" {
+		t.Fatalf("镜像失败后应回滚激活指针到原账号 2，实际 %q", after.ActiveUserID)
+	}
+}
+
 func TestAccountStoreRemove(t *testing.T) {
 	store, legacy := newTestAccountStore(t)
 	a := Session{Token: "token-a", UserID: "1", SavedAt: time.Now()}

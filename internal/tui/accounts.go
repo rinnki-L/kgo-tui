@@ -601,7 +601,7 @@ func smsErrorText(err error) string {
 	case errors.Is(err, kugou.ErrInvalidPhone):
 		return "手机号应为 11 位数字"
 	case errors.Is(err, kugou.ErrPhoneMultiAccount):
-		return "该手机号关联多个账号 · 请选择已有账号登录，或用 LoginSMSWithUser 指定账号"
+		return "该手机号关联多个账号 · 请选择已有账号登录，或改用扫码登录"
 	default:
 		return "短信登录失败：" + errReason(err) + " · 可重试"
 	}

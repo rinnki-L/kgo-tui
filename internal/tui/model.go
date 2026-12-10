@@ -198,8 +198,8 @@ func WithAPI(api kugou.MusicAPI) Option {
 }
 
 // WithComplexSearch 启用综合搜索实验路径（返回分类不明确或失败时自动回退
-// 到分类搜索）。综合搜索端点尚未列入 docs 端点表，默认关闭，待实测确认后
-// 再在宿主装配层开启。
+// 到分类搜索）。/v6/search/complex 已记录在 docs/kugou-api.md；当前由产品
+// 决定默认关闭，待确认分页口径后再由宿主装配层显式开启。
 func WithComplexSearch(enabled bool) Option {
 	return func(m *Model) {
 		m.complex = enabled

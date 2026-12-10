@@ -539,7 +539,7 @@ func TestSMSErrorMessagesAndStateKept(t *testing.T) {
 		{"过期", kugou.ErrSMSCodeExpired, "过期"},
 		{"验证码错误", kugou.ErrSMSCodeInvalid, "验证码错误"},
 		{"手机号非法", kugou.ErrInvalidPhone, "11 位"},
-		{"多账号", kugou.ErrPhoneMultiAccount, "LoginSMSWithUser"},
+		{"多账号", kugou.ErrPhoneMultiAccount, "扫码登录"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -179,8 +179,9 @@ func (a *accountAPI) ReportPlay(ctx context.Context, song kugou.Song, played boo
 	return a.backendClient().ReportPlay(ctx, song, played)
 }
 
-// accountSwitcher 实现 tui.AccountSwitcher：先让 AccountStore 切换激活指针，
-// 再用目标账号自己的会话文件重建 Account/Client，使后续资料与列表都读新账号。
+// accountSwitcher 实现 tui.AccountSwitcher：先用目标账号自己的会话文件
+// 重建 Account/Client，成功后再让 AccountStore 切换激活指针，避免加载失败
+// 时磁盘上的激活账号已经指向目标；写入失败由 AccountStore 内部回滚。
 // 任一步失败都不改动当前数据层，调用方保留原账号。
 type accountSwitcher struct {
 	api   *accountAPI
@@ -201,10 +202,7 @@ func (s *accountSwitcher) Switch(userID string) error {
 		return errors.New("切换账号：账号存储或数据层未接入")
 	}
 	userID = strings.TrimSpace(userID)
-	if err := s.store.Switch(userID); err != nil {
-		return err
-	}
-	// 路径约定与 config.AccountStore.sessionPath 保持一致。
+	// 先加载目标账号，再写激活指针：NewAccount/会话校验失败时磁盘状态不变。
 	sessionPath := filepath.Join(s.dir, "session-"+userID+".json")
 	acct, err := kugou.NewAccount(s.cfg, sessionPath)
 	if err != nil {
@@ -212,6 +210,9 @@ func (s *accountSwitcher) Switch(userID string) error {
 	}
 	if _, ok := acct.Session(); !ok {
 		return fmt.Errorf("账号 %s 的会话无法加载", userID)
+	}
+	if err := s.store.Switch(userID); err != nil {
+		return err
 	}
 	s.api.setPair(acct, acct.Client())
 	return nil

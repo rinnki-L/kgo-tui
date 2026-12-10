@@ -353,7 +353,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "i":
 		m.immersive = true
-		m.status = "沉浸播放页（壳层）· i / Esc / q 退出"
+		m.status = "沉浸播放页 · Space 暂停 · n/b 切歌 · i/Esc/q 退出"
 		cmds := []tea.Cmd{m.ensureTick()}
 		if cmd := m.refreshCover(m.nowSong); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -1113,7 +1113,7 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 	case hitRightPane:
 		if m.isDoubleClick(msg.x, msg.y, msg.now) {
 			m.immersive = true
-			m.status = "沉浸播放页（壳层）· i / Esc / q 退出"
+			m.status = "沉浸播放页 · Space 暂停 · n/b 切歌 · i/Esc/q 退出"
 			return m, tea.Batch(m.ensureTick(), m.refreshCover(m.nowSong))
 		}
 	case hitPlayPause:
