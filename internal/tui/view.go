@@ -513,6 +513,8 @@ func modalButtonLabels(mod Modal) ([2]string, bool) {
 		return [2]string{"加入", "取消"}, true
 	case ModalDeleteAccount:
 		return [2]string{"取消", "删除"}, true
+	case ModalDeletePlaylist:
+		return [2]string{"取消", "删除"}, true
 	}
 	return [2]string{}, false
 }
@@ -528,6 +530,8 @@ func (m Model) modalButtonRow(mod Modal) int {
 	case ModalLogout, ModalDeleteSong, ModalPlaylistPick:
 		return 3
 	case ModalDeleteAccount:
+		return 3
+	case ModalDeletePlaylist:
 		return 3
 	}
 	return 2
@@ -548,6 +552,10 @@ func (m Model) modalLineCount(mod Modal) int {
 	case ModalSMS:
 		return 8
 	case ModalDeleteAccount:
+		return 5
+	case ModalDeletePlaylist:
+		return 5
+	case ModalPlaylistName:
 		return 5
 	}
 	return 5
@@ -615,6 +623,21 @@ func (m Model) overlayModal(base string, mod Modal) string {
 		lipgloss.NewLayer(box).X(x).Y(y).Z(1),
 	)
 	return comp.Render()
+}
+
+// playlistNameInputLine 渲染歌单名输入框，光标处插入竖线；超宽时截断左侧。
+func (m Model) playlistNameInputLine(mod Modal, innerW int, selBG lipgloss.Style) string {
+	runes := []rune(mod.Text)
+	cursor := mod.Cursor
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor > len(runes) {
+		cursor = len(runes)
+	}
+	text := string(runes[:cursor]) + "▏" + string(runes[cursor:])
+	line := truncateText(text, max(1, innerW-2))
+	return selBG.Render(padRight(" "+line, innerW))
 }
 
 func (m Model) renderModalBox(mod Modal, w int) string {
@@ -711,6 +734,35 @@ func (m Model) renderModalBox(mod Modal, w int) string {
 	case ModalSMS:
 		title = "短信登录"
 		lines = m.smsModalLines(innerW, bg, textBG, accentBG, selBG)
+	case ModalPlaylistName:
+		title = mod.Title
+		if title == "" {
+			title = "歌单名称"
+		}
+		errLine := " "
+		if mod.Err != "" {
+			errLine = mod.Err
+		}
+		lines = []string{
+			pad("歌单名称", accentBG),
+			m.playlistNameInputLine(mod, innerW, selBG),
+			pad(errLine, m.stylesForBG(bg)),
+			pad("Enter 确认 · Esc 取消 · ←/→ 移动光标", m.stylesForBG(bg)),
+			pad("", bg),
+		}
+	case ModalDeletePlaylist:
+		title = "删除歌单"
+		consequence := "删除后歌单从账号移除，歌单内曲目不会从曲库消失；操作不可撤销"
+		if !mod.Playlist.Own {
+			consequence = "只能删除自建歌单；收藏的他人歌单请按 c 取消收藏"
+		}
+		lines = []string{
+			pad("确定删除歌单「"+truncateText(mod.Text, max(1, innerW-12))+"」？", textBG),
+			pad(truncateText(consequence, max(1, innerW-2)), m.stylesForBG(bg)),
+			pad("", bg),
+			buttonRow("取消", "删除", mod.Focus == 0),
+			pad("Esc 取消 · 删除后列表立即更新", m.stylesForBG(bg)),
+		}
 	case ModalPlaylistPick:
 		title = "加入歌单"
 		targets := m.pickerTargets()

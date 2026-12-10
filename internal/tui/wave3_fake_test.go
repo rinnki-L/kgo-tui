@@ -20,22 +20,33 @@ type waveAPI struct {
 	daily     []kugou.Song
 	pageSize  int
 
-	addErr, removeErr, favErr, urlErr, listErr, songsErr error
+	addErr, removeErr, favErr, urlErr, listErr, songsErr      error
+	createErr, deleteErr, collectErr, uncollectErr, renameErr error
 
 	qrStates  []kugou.LoginState
 	qrPolls   int
 	qrKeySeq  int
 	qrCurrent string
 
-	logoutCalls int
-	addCalls    []string // 目标歌单 ListID
-	removeCalls []string // 被删曲目 Hash
+	logoutCalls  int
+	addCalls     []string // 目标歌单 ListID
+	removeCalls  []string // 被删曲目 Hash
+	createCalls  []string // 新建歌单名称
+	deleteCalls  []string // 删除歌单名称
+	collectCalls []string // 收藏目标名称
+	renameCalls  []string // 重命名后名称
+	urlQualities []kugou.Quality
 }
 
 var (
-	_ kugou.MusicAPI     = (*waveAPI)(nil)
-	_ playlistDetailsAPI = (*waveAPI)(nil)
-	_ logoutAPI          = (*waveAPI)(nil)
+	_ kugou.MusicAPI      = (*waveAPI)(nil)
+	_ playlistDetailsAPI  = (*waveAPI)(nil)
+	_ logoutAPI           = (*waveAPI)(nil)
+	_ playlistCreator     = (*waveAPI)(nil)
+	_ playlistDeleter     = (*waveAPI)(nil)
+	_ playlistCollector   = (*waveAPI)(nil)
+	_ playlistUncollector = (*waveAPI)(nil)
+	_ playlistRenamer     = (*waveAPI)(nil)
 )
 
 func newWaveAPI(nPlaylists, nSongs int) *waveAPI {
@@ -112,6 +123,69 @@ func (a *waveAPI) setSongsErr(err error) {
 	a.mu.Unlock()
 }
 
+func (a *waveAPI) setCreateErr(err error) {
+	a.mu.Lock()
+	a.createErr = err
+	a.mu.Unlock()
+}
+
+func (a *waveAPI) setDeleteErr(err error) {
+	a.mu.Lock()
+	a.deleteErr = err
+	a.mu.Unlock()
+}
+
+func (a *waveAPI) setCollectErr(err error) {
+	a.mu.Lock()
+	a.collectErr = err
+	a.mu.Unlock()
+}
+
+func (a *waveAPI) setRenameErr(err error) {
+	a.mu.Lock()
+	a.renameErr = err
+	a.mu.Unlock()
+}
+
+func (a *waveAPI) lastCreate() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.createCalls) == 0 {
+		return ""
+	}
+	return a.createCalls[len(a.createCalls)-1]
+}
+
+func (a *waveAPI) lastRename() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.renameCalls) == 0 {
+		return ""
+	}
+	return a.renameCalls[len(a.renameCalls)-1]
+}
+
+func (a *waveAPI) deleteCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.deleteCalls)
+}
+
+func (a *waveAPI) lastURLQuality() kugou.Quality {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.urlQualities) == 0 {
+		return 0
+	}
+	return a.urlQualities[len(a.urlQualities)-1]
+}
+
+func (a *waveAPI) collectCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.collectCalls)
+}
+
 func (a *waveAPI) logoutCount() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -148,9 +222,10 @@ func (a *waveAPI) SearchPlaylists(_ context.Context, _ string, page int) ([]kugo
 	return append([]kugou.Playlist(nil), a.playlists...), false, nil
 }
 
-func (a *waveAPI) SongURL(_ context.Context, song kugou.Song, _ kugou.Quality) (kugou.AudioSource, error) {
+func (a *waveAPI) SongURL(_ context.Context, song kugou.Song, q kugou.Quality) (kugou.AudioSource, error) {
 	a.mu.Lock()
 	err := a.urlErr
+	a.urlQualities = append(a.urlQualities, q)
 	a.mu.Unlock()
 	if err != nil {
 		return kugou.AudioSource{}, err
@@ -340,4 +415,104 @@ func (a *waveAPI) SMSCode(_ context.Context, _ string) error { return nil }
 
 func (a *waveAPI) LoginSMS(_ context.Context, _, _ string) (kugou.LoginState, error) {
 	return kugou.LoginState{}, nil
+}
+
+// ---- phase 2 歌单管理写操作：供 UI 测试编排，不访问网络 ----
+
+func (a *waveAPI) CreatePlaylist(_ context.Context, name string) (kugou.Playlist, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.loggedIn {
+		return kugou.Playlist{}, kugou.ErrNotLoggedIn
+	}
+	if a.createErr != nil {
+		return kugou.Playlist{}, a.createErr
+	}
+	a.createCalls = append(a.createCalls, name)
+	id := fmt.Sprintf("g%d", len(a.playlists))
+	pl := kugou.Playlist{ID: id, ListID: "l" + id, Name: name, Owner: "我", Own: true}
+	a.playlists = append(a.playlists, pl)
+	a.songs[id] = nil
+	return pl, nil
+}
+
+func (a *waveAPI) DeletePlaylist(_ context.Context, pl kugou.Playlist) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.loggedIn {
+		return kugou.ErrNotLoggedIn
+	}
+	if a.deleteErr != nil {
+		return a.deleteErr
+	}
+	a.deleteCalls = append(a.deleteCalls, pl.Name)
+	for i := range a.playlists {
+		if a.playlists[i].ID == pl.ID || (pl.ListID != "" && a.playlists[i].ListID == pl.ListID) {
+			a.playlists = append(a.playlists[:i], a.playlists[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+
+func (a *waveAPI) CollectPlaylist(_ context.Context, target kugou.PlaylistTarget) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.loggedIn {
+		return kugou.ErrNotLoggedIn
+	}
+	if a.collectErr != nil {
+		return a.collectErr
+	}
+	a.collectCalls = append(a.collectCalls, target.Name)
+	id := fmt.Sprintf("collected-%d", len(a.collectCalls))
+	// 模拟“收藏后我的歌单出现新条目”：同名源行被收藏行取代。
+	for i := range a.playlists {
+		if a.playlists[i].Name == target.Name && !a.playlists[i].Own {
+			a.playlists = append(a.playlists[:i], a.playlists[i+1:]...)
+			break
+		}
+	}
+	a.playlists = append(a.playlists, kugou.Playlist{
+		ID: id, ListID: "lc" + id, Name: target.Name, Owner: "他人",
+		Own: false, CreatorGID: target.GlobalID,
+	})
+	return nil
+}
+
+func (a *waveAPI) UncollectPlaylist(_ context.Context, pl kugou.Playlist) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.loggedIn {
+		return kugou.ErrNotLoggedIn
+	}
+	if a.uncollectErr != nil {
+		return a.uncollectErr
+	}
+	for i := range a.playlists {
+		if a.playlists[i].ID == pl.ID || (pl.ListID != "" && a.playlists[i].ListID == pl.ListID) {
+			a.playlists = append(a.playlists[:i], a.playlists[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+
+func (a *waveAPI) RenamePlaylist(_ context.Context, pl kugou.Playlist, name string, _ int64) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.loggedIn {
+		return kugou.ErrNotLoggedIn
+	}
+	if a.renameErr != nil {
+		return a.renameErr
+	}
+	a.renameCalls = append(a.renameCalls, name)
+	for i := range a.playlists {
+		if a.playlists[i].ID == pl.ID || (pl.ListID != "" && a.playlists[i].ListID == pl.ListID) {
+			a.playlists[i].Name = name
+			break
+		}
+	}
+	return nil
 }

@@ -65,7 +65,10 @@ func (m Model) playlistDetailTableLines(innerW, innerH int) []string {
 		if owner == "" {
 			owner = "我"
 		}
-		note := fmt.Sprintf("  %d 首 · %s · Enter 播放 · x 删除 · c 收藏 · f 加入其他歌单", m.detailCount(), owner)
+		note := fmt.Sprintf("  %d 首 · %s · Enter 播放 · x 删除曲目 · c 收藏 · f 加入其他歌单", m.detailCount(), owner)
+		if m.playlistDeleteSupported() {
+			note += " · d 删除歌单"
+		}
 		if m.page == PageExplore {
 			note = fmt.Sprintf("  %d 首 · %s · Enter 播放 · c 收藏 · f 加入其他歌单 · Esc 返回探索", m.detailCount(), owner)
 		}
@@ -312,6 +315,13 @@ func (m Model) playlistsStateLines() []string {
 			"1–8 切页 · ? 帮助",
 		}
 	default:
+		if m.playlistCreateSupported() {
+			return []string{
+				"暂无歌单",
+				"n 新建歌单 · 去搜索收藏一个 · / 搜索",
+				"1–8 切页 · ? 帮助",
+			}
+		}
 		return []string{
 			"暂无歌单",
 			"去搜索收藏一个 · / 搜索",

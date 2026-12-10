@@ -1431,7 +1431,11 @@ func (m Model) exploreStatus() string {
 		case len(s.playlists) == 0:
 			return prefix + "分类「" + tag + "」暂无歌单 · r 刷新 · ←/→ 换分类"
 		default:
-			return fmt.Sprintf("%s歌单广场 · 分类「%s」· %d 个 · ↑ 进分类 · Enter 打开歌单", prefix, tag, len(s.playlists))
+			hint := "↑ 进分类 · Enter 打开歌单"
+			if m.playlistCollectSupported() {
+				hint = "c 收藏/取消收藏 · " + hint
+			}
+			return fmt.Sprintf("%s歌单广场 · 分类「%s」· %d 个 · %s", prefix, tag, len(s.playlists), hint)
 		}
 	case exploreCharts:
 		switch {

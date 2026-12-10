@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -337,5 +338,156 @@ func TestLoginSuccessThenLogoutUpdatesAuth(t *testing.T) {
 	m = execCmd(t, next, cmd)
 	if m.auth != authLoggedOut {
 		t.Fatalf("退出登录后 auth = %v, want loggedOut", m.auth)
+	}
+}
+
+// qualityAPI 在 waveAPI 基础上按音质返回不同结果，用于验证 Hi-Res 降级。
+type qualityAPI struct {
+	*waveAPI
+	highErr, flacErr, q320Err error
+	requested                 []kugou.Quality
+}
+
+func (a *qualityAPI) SongURL(_ context.Context, song kugou.Song, q kugou.Quality) (kugou.AudioSource, error) {
+	a.requested = append(a.requested, q)
+	var err error
+	switch q {
+	case kugou.QualityHiRes:
+		err = a.highErr
+	case kugou.QualityFLAC:
+		err = a.flacErr
+	default:
+		err = a.q320Err
+	}
+	if err != nil {
+		return kugou.AudioSource{}, err
+	}
+	return kugou.AudioSource{
+		URL: "https://example.invalid/" + song.Hash + ".flac", Format: "flac",
+		ExpiresAt: time.Now().Add(10 * time.Minute), Size: 1 << 20,
+	}, nil
+}
+
+func highQualityModel(t *testing.T, api kugou.MusicAPI) Model {
+	t.Helper()
+	settings := config.DefaultSettings()
+	settings.Quality = "high"
+	store := &staticStore{load: settings}
+	m := New(player.NewFake(), WithAPI(api), WithSettingsStore(store), WithAuthState(true))
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = execCmd(t, next.(Model), next.(Model).Init())
+	return m
+}
+
+func TestSettingsQualityHiResOptionPersists(t *testing.T) {
+	store := &staticStore{load: config.DefaultSettings()}
+	m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(store)))
+	m = settingsCursorTo(t, m, 0)
+	// 320K → FLAC → Hi-Res；逐次执行保存命令，避免保存期间按键被忽略。
+	next, cmd := press(t, m, keyPress(tea.KeyRight, ""))
+	m = execCmd(t, next, cmd)
+	next, cmd = press(t, m, keyPress(tea.KeyRight, ""))
+	if !strings.Contains(next.status, "Hi-Res") || !strings.Contains(next.status, "下一次取地址生效") {
+		t.Fatalf("状态 = %q", next.status)
+	}
+	m = execCmd(t, next, cmd)
+	if m.settings.Quality != "high" || m.quality != kugou.QualityHiRes {
+		t.Fatalf("音质 = %q/%v, want high/HiRes", m.settings.Quality, m.quality)
+	}
+	if store.saved == nil || store.saved.Quality != "high" {
+		t.Fatalf("Hi-Res 未持久化：%+v", store.saved)
+	}
+	if !strings.Contains(plainContent(m.View()), "Hi-Res") {
+		t.Fatalf("设置页未显示 Hi-Res\n%s", plainContent(m.View()))
+	}
+}
+
+func TestSettingsQualityChangeAffectsNextFetch(t *testing.T) {
+	api := &qualityAPI{waveAPI: newWaveAPI(1, 1)}
+	store := &staticStore{load: config.DefaultSettings()}
+	m := newSizedWithStore(t, 120, 40, WithAPI(api), WithSettingsStore(store), WithAuthState(true))
+	m = execCmd(t, m, m.Init())
+	m = openSettings(t, m)
+	m = settingsCursorTo(t, m, 0)
+	next, cmd := press(t, m, keyPress(tea.KeyRight, ""))
+	m = execCmd(t, next, cmd)
+	next, cmd = press(t, m, keyPress(tea.KeyRight, ""))
+	m = execCmd(t, next, cmd)
+	if m.quality != kugou.QualityHiRes {
+		t.Fatalf("音质 = %v, want HiRes", m.quality)
+	}
+
+	// 回到每日推荐起播：取链必须使用刚切换的 Hi-Res。
+	m, _ = press(t, m, keyPress('1', "1"))
+	next, cmd = press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+	if len(api.requested) == 0 || api.requested[0] != kugou.QualityHiRes {
+		t.Fatalf("取链音质序列 = %v, want 首次 HiRes", api.requested)
+	}
+}
+
+func TestHiResUnavailableFallsBackToFLACWithNotice(t *testing.T) {
+	api := &qualityAPI{waveAPI: newWaveAPI(1, 1), highErr: kugou.ErrQualityUnavailable}
+	m := highQualityModel(t, api)
+	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+
+	if m.nowPlaying == "" {
+		t.Fatal("Hi-Res 不可用后 FLAC 应成功起播")
+	}
+	for _, want := range []string{"该曲不支持 Hi-Res", "已按 FLAC 播放", "设置页可改音质"} {
+		if !strings.Contains(m.status, want) {
+			t.Errorf("降级提示缺少 %q：%q", want, m.status)
+		}
+	}
+	if len(api.requested) < 2 || api.requested[0] != kugou.QualityHiRes || api.requested[1] != kugou.QualityFLAC {
+		t.Fatalf("取链音质序列 = %v, want HiRes→FLAC", api.requested)
+	}
+}
+
+func TestHiResUnavailableFallsBackTo320(t *testing.T) {
+	api := &qualityAPI{
+		waveAPI: newWaveAPI(1, 1),
+		highErr: kugou.ErrQualityUnavailable,
+		flacErr: kugou.ErrQualityUnavailable,
+	}
+	m := highQualityModel(t, api)
+	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+
+	if m.nowPlaying == "" {
+		t.Fatal("FLAC 也不可用后 320K 应成功起播")
+	}
+	for _, want := range []string{"该曲不支持 Hi-Res", "已按 320K 播放", "设置页可改音质"} {
+		if !strings.Contains(m.status, want) {
+			t.Errorf("降级提示缺少 %q：%q", want, m.status)
+		}
+	}
+	if len(api.requested) < 3 || api.requested[2] != kugou.Quality320 {
+		t.Fatalf("取链音质序列 = %v, want HiRes→FLAC→320", api.requested)
+	}
+}
+
+func TestHiResAllFallbacksFailShowsNextStep(t *testing.T) {
+	api := &qualityAPI{
+		waveAPI: newWaveAPI(1, 1),
+		highErr: kugou.ErrQualityUnavailable,
+		flacErr: kugou.ErrQualityUnavailable,
+		q320Err: kugou.ErrQualityUnavailable,
+	}
+	m := highQualityModel(t, api)
+	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+
+	if m.nowPlaying != "" {
+		t.Fatalf("全部回退失败后不应显示正在播放：%q", m.nowPlaying)
+	}
+	for _, want := range []string{"该曲不支持 Hi-Res", "回退也未取到地址", "设置页可改音质", "n 手动下一首"} {
+		if !strings.Contains(m.status, want) {
+			t.Errorf("失败提示缺少 %q：%q", want, m.status)
+		}
+	}
+	if len(api.requested) != 3 {
+		t.Fatalf("取链次数 = %v, want HiRes/FLAC/320 各一次", api.requested)
 	}
 }

@@ -94,6 +94,8 @@ const (
 	ModalClearHistory
 	ModalDeleteAccount
 	ModalSMS
+	ModalPlaylistName
+	ModalDeletePlaylist
 )
 
 // Modal 是模态栈中的一项。搜索窗在壳层内维护输入缓冲与焦点。
@@ -107,6 +109,11 @@ type Modal struct {
 	Hash   string     // 歌单目标曲目 Hash，用于确认时定位
 	Picker int        // 歌单选择弹窗的当前项
 	Song   kugou.Song // 队列页加入歌单时的来源曲目（Index 不适用）
+
+	// 歌单管理弹窗：保存目标歌单与当前输入错误；NameAction 区分新建/重命名。
+	Playlist   kugou.Playlist
+	NameAction playlistNameAction
+	Err        string
 
 	// 多账号：删除账号确认的目标 userid 与是否当前激活。
 	UserID     string
@@ -404,6 +411,9 @@ type Model struct {
 	nowPlaying      string     // 正在播放曲目的 Hash；空表示尚未真正起播
 	nowSong         kugou.Song // 正在播放曲目，供播放栏与右侧栏展示
 
+	// 取链降级提示：Hi-Res 不可用时由取链 goroutine 投递，Update 起播后读取。
+	qualityFallback chan qualityFallbackNotice
+
 	// liked 按 Hash 维护收藏态，跨页面与播放栏共享；缺失时回退到 Song.Liked。
 	liked map[string]bool
 
@@ -474,6 +484,8 @@ func New(pb player.Playback, opts ...Option) Model {
 		lyrics:   map[string][]kugou.LyricLine{},
 		liked:    map[string]bool{},
 		fm:       fmState{mode: kugou.FMModeNormal},
+
+		qualityFallback: make(chan qualityFallbackNotice, 4),
 	}
 	m.imageCache = imagecache.New(imagecache.Options{})
 	m.styles = m.theme.Styles()

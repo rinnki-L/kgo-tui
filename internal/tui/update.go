@@ -168,6 +168,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case removeSongMsg:
 		return m, m.onRemoveSongMsg(msg)
 
+	case playlistCreateMsg:
+		m.onCreatePlaylistMsg(msg)
+		return m, nil
+
+	case playlistDeleteMsg:
+		m.onDeletePlaylistMsg(msg)
+		return m, nil
+
+	case playlistRenameMsg:
+		m.onRenamePlaylistMsg(msg)
+		return m, nil
+
+	case playlistCollectMsg:
+		return m, m.onCollectPlaylistMsg(msg)
+
 	case profileMsg:
 		return m, m.onProfileMsg(msg)
 
@@ -307,6 +322,34 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.page == PageAccount && !m.historyOpen && k == "h" && !m.qr.active && m.focus == FocusContent {
 		return m, m.openHistory()
+	}
+
+	// 我的歌单页管理键：列表里 n 新建、d 删除、c 取消收藏、r 重命名、R 刷新；
+	// 详情里 d 删除当前歌单。未接入的写接口由方法内部给出说明，不伪造按钮。
+	if m.page == PagePlaylists && m.focus == FocusContent {
+		if !m.detail {
+			switch k {
+			case "n":
+				m.openCreatePlaylist()
+				return m, nil
+			case "d", "delete":
+				m.requestDeletePlaylist()
+				return m, nil
+			case "c":
+				return m, m.toggleCollectPlaylist()
+			case "r":
+				if !m.playlistsLoaded || m.playlistsErr != nil {
+					return m, m.reloadPlaylists()
+				}
+				m.openRenamePlaylist()
+				return m, nil
+			case "R":
+				return m, m.reloadPlaylists()
+			}
+		} else if k == "d" || k == "delete" {
+			m.requestDeletePlaylist()
+			return m, nil
+		}
 	}
 
 	// 3) 返回栈：Esc / Backspace / q 调用同一套返回逻辑。
@@ -512,6 +555,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "当前页没有可刷新的数据 · 按 ? 查看键位"
 		return m, nil
 	case "c":
+		if (m.page == PageSearch && m.search.kind == searchKindPlaylists) ||
+			(m.page == PageExplore && m.sub == subNone && m.explore.section == explorePlaylists) {
+			return m, m.toggleCollectPlaylist()
+		}
 		if m.page == PageDaily || m.page == PageSearch || (m.page == PagePlaylists && m.detail) ||
 			(m.page == PageExplore && m.exploreHasSongList()) {
 			return m, m.toggleFavorite()
@@ -826,6 +873,26 @@ func (m Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.modals = m.modals[:len(m.modals)-1]
 				m.status = "已取消清空播放历史"
 			}
+		}
+
+	case ModalPlaylistName:
+		return m, m.handlePlaylistNameKey(msg)
+
+	case ModalDeletePlaylist:
+		switch k {
+		case "y", "Y":
+			return m, m.confirmDeletePlaylist()
+		case "n", "N", "esc", "q":
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消删除歌单"
+		case "tab", "left", "right", "shift+tab":
+			top.Focus ^= 1
+		case "enter":
+			if top.Focus == 1 {
+				return m, m.confirmDeletePlaylist()
+			}
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消删除歌单"
 		}
 
 	case ModalPlaylistPick:
@@ -1279,6 +1346,17 @@ func (m *Model) activateTopModal(button int) tea.Cmd {
 			m.modals = m.modals[:len(m.modals)-1]
 			m.status = "已取消清空播放历史"
 		}
+	case ModalPlaylistName:
+		// 输入弹窗没有按钮行，鼠标点击只取消。
+		m.modals = m.modals[:len(m.modals)-1]
+		m.status = "已取消"
+		return nil
+	case ModalDeletePlaylist:
+		if button == 1 {
+			return m.confirmDeletePlaylist()
+		}
+		m.modals = m.modals[:len(m.modals)-1]
+		m.status = "已取消删除歌单"
 	case ModalDeleteAccount:
 		if button == 1 {
 			return m.confirmRemoveAccount(mod)

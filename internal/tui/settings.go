@@ -143,9 +143,10 @@ func (m *Model) moveEqualizerBand(delta int) {
 }
 
 // 音质取值与标签，索引与 config.Settings.Quality 字符串一一对应。
+// "high" 是概念版 Hi-Res（取链 quality=high），与标准版概念不通用。
 var (
-	qualityKeys   = [3]string{"128", "320", "flac"}
-	qualityLabels = [3]string{"128K", "320K", "FLAC"}
+	qualityKeys   = [4]string{"128", "320", "flac", "high"}
+	qualityLabels = [4]string{"128K", "320K", "FLAC", "Hi-Res"}
 )
 
 type settingsSavedMsg struct {
@@ -168,7 +169,7 @@ func (m *Model) applySettings() {
 	s := m.settings.Normalize()
 
 	switch s.Quality {
-	case "128", "320", "flac":
+	case "128", "320", "flac", "high":
 		// 合法
 	default:
 		s.Quality = "320"
@@ -216,6 +217,8 @@ func qualityForSetting(v string) kugou.Quality {
 		return kugou.Quality128
 	case "flac":
 		return kugou.QualityFLAC
+	case "high":
+		return kugou.QualityHiRes
 	default:
 		return kugou.Quality320
 	}
@@ -227,6 +230,8 @@ func settingForQuality(q kugou.Quality) string {
 		return "128"
 	case kugou.QualityFLAC:
 		return "flac"
+	case kugou.QualityHiRes:
+		return "high"
 	default:
 		return "320"
 	}
@@ -238,6 +243,8 @@ func qualityLabel(q kugou.Quality) string {
 		return "128K"
 	case kugou.QualityFLAC:
 		return "FLAC"
+	case kugou.QualityHiRes:
+		return "Hi-Res"
 	default:
 		return "320K"
 	}
@@ -264,13 +271,15 @@ func (m *Model) applyThemeMode(mode theme.Mode) {
 	m.ui = newRenderKit(m.theme, m.styles)
 }
 
-// settingsQualityIndex 返回当前音质在 128/320/FLAC 中的下标。
+// settingsQualityIndex 返回当前音质在 128/320/FLAC/Hi-Res 中的下标。
 func (m Model) settingsQualityIndex() int {
 	switch m.settings.Quality {
 	case "128":
 		return 0
 	case "flac":
 		return 2
+	case "high":
+		return 3
 	default:
 		return 1
 	}
@@ -283,9 +292,11 @@ func (m *Model) adjustSettings(delta int) tea.Cmd {
 	}
 	switch m.settingsCursor {
 	case 0:
-		idx := (m.settingsQualityIndex() + delta + 3) % 3
+		idx := (m.settingsQualityIndex() + delta + len(qualityKeys)) % len(qualityKeys)
 		m.settings.Quality = qualityKeys[idx]
 		m.quality = qualityForSetting(m.settings.Quality)
+		// 队列的取链函数捕获的是旧音质；重新接线后下一首取链用新档。
+		m.prepareQueue()
 		m.status = "音质：" + qualityLabels[idx] + "（下一次取地址生效）"
 	case 1:
 		// 翻译/罗马音 phase 2，v1 仅原文；不假装可循环。

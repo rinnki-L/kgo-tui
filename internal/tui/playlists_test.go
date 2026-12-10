@@ -9,10 +9,20 @@ import (
 
 	"github.com/rinnki-L/kgo-tui/internal/config"
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
+	"github.com/rinnki-L/kgo-tui/internal/kugou/fake"
 )
 
 // loadPlaylists 进入我的歌单页并执行首次加载。
 func loadPlaylists(t *testing.T, w, h int, api *waveAPI) Model {
+	t.Helper()
+	m := newSizedAPI(t, w, h, api)
+	next, cmd := press(t, m, keyPress('5', "5"))
+	m = next
+	return execCmd(t, m, cmd)
+}
+
+// loadPlaylistsWithAPI 用任意数据层进入我的歌单页并执行首次加载。
+func loadPlaylistsWithAPI(t *testing.T, w, h int, api kugou.MusicAPI) Model {
 	t.Helper()
 	m := newSizedAPI(t, w, h, api)
 	next, cmd := press(t, m, keyPress('5', "5"))
@@ -353,5 +363,291 @@ func TestPlaylistSnapshots(t *testing.T) {
 		m = openTestPlaylist(t, m, 1)
 		assertFullFrame(t, m, w, h)
 		goldenView(t, fmt.Sprintf("playlist-detail-%dx%d", w, h), m)
+	}
+}
+
+// ---- phase 2 歌单管理 ----
+
+func TestPlaylistCreateValidationThenSuccess(t *testing.T) {
+	api := newWaveAPI(1, 1)
+	m := loadPlaylists(t, 120, 40, api)
+	next, cmd := press(t, m, keyPress('n', "n"))
+	m = next
+	if cmd != nil {
+		t.Fatal("n 只应打开输入模态，不应直接创建")
+	}
+	if len(m.modals) != 1 || m.modals[0].Kind != ModalPlaylistName || m.modals[0].NameAction != playlistNameCreate {
+		t.Fatalf("n 应打开新建输入模态，modals=%+v", m.modals)
+	}
+
+	// 空名称：留在模态并提示。
+	next, cmd = press(t, m, keyPress(tea.KeyEnter, ""))
+	m = next
+	if cmd != nil || len(m.modals) != 1 || m.modals[0].Err != "名称不能为空" {
+		t.Fatalf("空名称应拦下，modals=%+v cmd=%v", m.modals, cmd)
+	}
+
+	// 重复名称：拦下且不改列表。
+	m = typed(t, m, "测试歌单 01")
+	next, cmd = press(t, m, keyPress(tea.KeyEnter, ""))
+	m = next
+	if cmd != nil || len(m.modals) != 1 || !strings.Contains(m.modals[0].Err, "已有同名歌单") {
+		t.Fatalf("重复名称应拦下，modals=%+v", m.modals)
+	}
+
+	// 清空后创建成功：列表立即出现新歌单。
+	m, _ = press(t, m, keyPress(0x15, ""))
+	m = typed(t, m, "新歌单")
+	next, cmd = press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+	if len(m.playlists) != 2 || m.playlists[1].Name != "新歌单" || !m.playlists[1].Own {
+		t.Fatalf("新建后列表 = %+v", m.playlists)
+	}
+	if api.lastCreate() != "新歌单" {
+		t.Fatalf("新建请求名称 = %q", api.lastCreate())
+	}
+	if !strings.Contains(m.status, "已新建歌单「新歌单」") {
+		t.Fatalf("状态 = %q", m.status)
+	}
+}
+
+func TestPlaylistCreateFailureDoesNotChangeList(t *testing.T) {
+	api := newWaveAPI(1, 1)
+	api.setCreateErr(kugou.ErrNetwork)
+	m := loadPlaylists(t, 120, 40, api)
+	m, _ = press(t, m, keyPress('n', "n"))
+	m = typed(t, m, "失败歌单")
+	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+	if len(m.playlists) != 1 || m.playlists[0].Name != "测试歌单 01" {
+		t.Fatalf("失败后列表被改动：%+v", m.playlists)
+	}
+	for _, want := range []string{"新建歌单失败：网络失败", "原列表未改动"} {
+		if !strings.Contains(m.status, want) {
+			t.Errorf("状态缺少 %q：%q", want, m.status)
+		}
+	}
+}
+
+func TestPlaylistRenameValidationAndFailureKeepName(t *testing.T) {
+	api := newWaveAPI(1, 1)
+	m := loadPlaylists(t, 120, 40, api)
+	next, cmd := press(t, m, keyPress('r', "r"))
+	m = next
+	if cmd != nil || len(m.modals) != 1 || m.modals[0].Kind != ModalPlaylistName || m.modals[0].Text != "测试歌单 01" {
+		t.Fatalf("r 应打开预填名称的重命名模态，modals=%+v", m.modals)
+	}
+	m, _ = press(t, m, keyPress(0x15, ""))
+	m = typed(t, m, "改好的名字")
+	next, cmd = press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+	if m.playlists[0].Name != "改好的名字" || api.lastRename() != "改好的名字" {
+		t.Fatalf("重命名后 = %q / %q", m.playlists[0].Name, api.lastRename())
+	}
+	if !strings.Contains(m.status, "已重命名歌单") {
+		t.Fatalf("状态 = %q", m.status)
+	}
+
+	api.setRenameErr(kugou.ErrNetwork)
+	m, _ = press(t, m, keyPress('r', "r"))
+	m, _ = press(t, m, keyPress(0x15, ""))
+	m = typed(t, m, "不会生效")
+	next, cmd = press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+	if m.playlists[0].Name != "改好的名字" {
+		t.Fatalf("失败后名称被改动：%q", m.playlists[0].Name)
+	}
+	for _, want := range []string{"重命名歌单失败：网络失败", "名称未改动"} {
+		if !strings.Contains(m.status, want) {
+			t.Errorf("状态缺少 %q：%q", want, m.status)
+		}
+	}
+}
+
+func TestPlaylistDeleteNeedsConfirmationAndUpdatesList(t *testing.T) {
+	api := newWaveAPI(2, 1)
+	m := loadPlaylists(t, 120, 40, api)
+	next, cmd := press(t, m, keyPress('d', "d"))
+	m = next
+	if cmd != nil || len(m.modals) != 1 || m.modals[0].Kind != ModalDeletePlaylist {
+		t.Fatalf("d 应打开删除确认，modals=%+v", m.modals)
+	}
+	frame := plainContent(m.View())
+	for _, want := range []string{"确定删除歌单", "不可撤销", "不会从曲库消失"} {
+		if !strings.Contains(frame, want) {
+			t.Errorf("确认弹窗缺少后果说明 %q\n%s", want, frame)
+		}
+	}
+	// 默认取消：Esc 不改列表。
+	m, _ = press(t, m, keyPress(tea.KeyEsc, ""))
+	if len(m.playlists) != 2 || len(m.modals) != 0 {
+		t.Fatalf("取消后列表 = %d modals=%d", len(m.playlists), len(m.modals))
+	}
+
+	m, _ = press(t, m, keyPress('d', "d"))
+	m, _ = press(t, m, keyPress(tea.KeyTab, ""))
+	next, cmd = press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+	if len(m.playlists) != 1 || m.playlists[0].Name != "测试歌单 02" {
+		t.Fatalf("删除后列表 = %+v", m.playlists)
+	}
+	if api.deleteCount() != 1 || !strings.Contains(m.status, "已删除歌单「测试歌单 01」") {
+		t.Fatalf("删除状态 = %q calls=%d", m.status, api.deleteCount())
+	}
+}
+
+func TestPlaylistDeleteFailureKeepsList(t *testing.T) {
+	api := newWaveAPI(1, 1)
+	api.setDeleteErr(kugou.ErrNetwork)
+	m := loadPlaylists(t, 120, 40, api)
+	m, _ = press(t, m, keyPress('d', "d"))
+	m, _ = press(t, m, keyPress(tea.KeyTab, ""))
+	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+	if len(m.playlists) != 1 {
+		t.Fatalf("失败后列表 = %+v", m.playlists)
+	}
+	for _, want := range []string{"删除歌单失败：网络失败", "原列表未改动"} {
+		if !strings.Contains(m.status, want) {
+			t.Errorf("状态缺少 %q：%q", want, m.status)
+		}
+	}
+}
+
+func TestPlaylistDeleteRefusesCollectedPlaylist(t *testing.T) {
+	api := newWaveAPI(0, 0)
+	api.addPlaylist(kugou.Playlist{ID: "collection_1_42_9_0", ListID: "9", Name: "他人歌单", Own: false}, nil)
+	m := loadPlaylists(t, 120, 40, api)
+	next, cmd := press(t, m, keyPress('d', "d"))
+	m = next
+	if cmd != nil || len(m.modals) != 0 {
+		t.Fatal("收藏歌单不应打开自建删除确认")
+	}
+	if !strings.Contains(m.status, "请按 c 取消收藏") {
+		t.Fatalf("状态 = %q", m.status)
+	}
+}
+
+func TestPlaylistCollectToggleFromSearch(t *testing.T) {
+	api := newWaveAPI(0, 0)
+	api.addPlaylist(kugou.Playlist{ID: "collection_1_42_9_0", ListID: "9", Name: "他人歌单", Owner: "别人", Own: false}, nil)
+	m := searched(t, 120, 40, api, "他人")
+	if m.search.kind != searchKindPlaylists {
+		m, _ = press(t, m, keyPress('v', "v"))
+	}
+	if m.search.kind != searchKindPlaylists {
+		t.Fatalf("v 后 kind = %v", m.search.kind)
+	}
+
+	next, cmd := press(t, m, keyPress('c', "c"))
+	msg := cmd()
+	updated, reload := next.Update(msg)
+	m = execCmd(t, updated.(Model), reload)
+	if api.collectCount() != 1 {
+		t.Fatalf("收藏调用 = %d, want 1", api.collectCount())
+	}
+	if !strings.Contains(m.status, "已收藏歌单「他人歌单」") {
+		t.Fatalf("收藏状态 = %q", m.status)
+	}
+	if len(m.playlists) != 1 || m.playlists[0].Name != "他人歌单" || m.playlists[0].Own {
+		t.Fatalf("重新拉取后我的歌单 = %+v", m.playlists)
+	}
+
+	// 已收藏后再按 c：取消收藏并从我的歌单移除。
+	next, cmd = press(t, m, keyPress('c', "c"))
+	m = execCmd(t, next, cmd)
+	if len(m.playlists) != 0 {
+		t.Fatalf("取消收藏后 = %+v status=%q modals=%+v", m.playlists, m.status, m.modals)
+	}
+	if !strings.Contains(m.status, "已取消收藏歌单「他人歌单」") {
+		t.Fatalf("取消收藏状态 = %q", m.status)
+	}
+}
+
+func TestPlaylistCollectFailureDoesNotAdd(t *testing.T) {
+	api := newWaveAPI(0, 0)
+	api.addPlaylist(kugou.Playlist{ID: "collection_1_42_9_0", ListID: "9", Name: "他人歌单", Own: false}, nil)
+	api.setCollectErr(kugou.ErrNetwork)
+	m := searched(t, 120, 40, api, "他人")
+	if m.search.kind != searchKindPlaylists {
+		m, _ = press(t, m, keyPress('v', "v"))
+	}
+	next, cmd := press(t, m, keyPress('c', "c"))
+	m = execCmd(t, next, cmd)
+	if len(m.playlists) != 0 {
+		t.Fatalf("失败后加入了我的歌单：%+v", m.playlists)
+	}
+	for _, want := range []string{"收藏歌单「他人歌单」失败：网络失败", "歌单未加入"} {
+		if !strings.Contains(m.status, want) {
+			t.Errorf("状态缺少 %q：%q", want, m.status)
+		}
+	}
+}
+
+func TestPlaylistManageEntriesHiddenWithoutAPI(t *testing.T) {
+	// fake.New 只实现 MusicAPI 读写子集，不含管理接口：入口必须隐藏。
+	m := loadPlaylistsWithAPI(t, 120, 40, fake.New())
+	m.status = m.playlistManageHint()
+	frame := plainContent(m.View())
+	for _, hidden := range []string{"n 新建", "r 重命名", "d 删除", "c 取消收藏"} {
+		if strings.Contains(frame, hidden) {
+			t.Errorf("未实现管理接口仍显示入口 %q\n%s", hidden, frame)
+		}
+	}
+	if !strings.Contains(frame, "R 刷新") {
+		t.Errorf("未接入管理时应保留刷新入口\n%s", frame)
+	}
+}
+
+func TestPlaylistManageModalSnapshots(t *testing.T) {
+	for _, size := range [][2]int{{120, 40}, {60, 24}} {
+		w, h := size[0], size[1]
+		api := newWaveAPI(2, 2)
+		m := loadPlaylists(t, w, h, api)
+		create, _ := press(t, m, keyPress('n', "n"))
+		create = typed(t, create, "季度新歌单")
+		assertFullFrame(t, create, w, h)
+		goldenView(t, fmt.Sprintf("playlist-create-modal-%dx%d", w, h), create)
+
+		del, _ := press(t, m, keyPress('d', "d"))
+		assertFullFrame(t, del, w, h)
+		goldenView(t, fmt.Sprintf("playlist-delete-modal-%dx%d", w, h), del)
+	}
+}
+
+func TestPlaylistManageHiddenWhenLoggedOut(t *testing.T) {
+	api := newWaveAPI(1, 1)
+	api.setLogin(false)
+	m := loadPlaylists(t, 120, 40, api)
+	frame := plainContent(m.View())
+	for _, hidden := range []string{"n 新建", "r 重命名", "d 删除", "c 取消收藏", "R 刷新"} {
+		if strings.Contains(frame, hidden) {
+			t.Errorf("未登录态仍显示管理入口 %q\n%s", hidden, frame)
+		}
+	}
+	for _, want := range []string{"需要登录后才能查看我的歌单", "F5 扫码"} {
+		if !strings.Contains(frame, want) {
+			t.Errorf("未登录态缺少 %q\n%s", want, frame)
+		}
+	}
+}
+
+func TestPlaylistCollectWithoutCreatorInfoDoesNotCallAPI(t *testing.T) {
+	api := newWaveAPI(0, 0)
+	api.addPlaylist(kugou.Playlist{ID: "gid-11", ListID: "11", Name: "无创建者歌单", Own: false}, nil)
+	m := searched(t, 120, 40, api, "无创建者")
+	if m.search.kind != searchKindPlaylists {
+		m, _ = press(t, m, keyPress('v', "v"))
+	}
+	next, cmd := press(t, m, keyPress('c', "c"))
+	m = next
+	if cmd != nil {
+		t.Fatal("缺少创建者信息不应发收藏请求")
+	}
+	if api.collectCount() != 0 {
+		t.Fatalf("收藏调用 = %d, want 0", api.collectCount())
+	}
+	if !strings.Contains(m.status, "缺少创建者信息") {
+		t.Fatalf("状态 = %q", m.status)
 	}
 }

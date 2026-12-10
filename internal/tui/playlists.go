@@ -201,9 +201,13 @@ func (m *Model) onPlaylistsMsg(msg playlistsMsg) {
 	if m.page == PagePlaylists && !m.detail {
 		switch {
 		case len(m.playlists) == 0:
-			m.status = "暂无歌单 · 去搜索收藏一个 · / 搜索"
+			if m.playlistCreateSupported() {
+				m.status = "暂无歌单 · n 新建歌单 · 去搜索收藏一个 · / 搜索"
+			} else {
+				m.status = "暂无歌单 · 去搜索收藏一个 · / 搜索"
+			}
 		default:
-			m.status = fmt.Sprintf("我的歌单 · 共 %d 个 · Enter 打开 · r 刷新", len(m.playlists))
+			m.status = fmt.Sprintf("我的歌单 · 共 %d 个 · %s", len(m.playlists), m.playlistManageHint())
 		}
 	}
 	m.clampContent(m.contentInnerHeight())

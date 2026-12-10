@@ -259,6 +259,8 @@ func errReason(err error) string {
 		return "需要 VIP"
 	case errors.Is(err, kugou.ErrURLExpired):
 		return "播放地址已过期"
+	case errors.Is(err, kugou.ErrQualityUnavailable):
+		return "该曲不支持所选音质"
 	case errors.Is(err, kugou.ErrNetwork):
 		return "网络失败"
 	default:
@@ -442,6 +444,9 @@ func (m *Model) afterSearchResult() {
 
 func (m *Model) searchStatus() string {
 	s := &m.search
+	if s.kind == searchKindPlaylists {
+		return m.searchPlaylistStatus()
+	}
 	if s.kind == searchKindAlbums || s.kind == searchKindArtists {
 		return m.searchEnhancedStatus(s.kind)
 	}
@@ -475,6 +480,24 @@ func (m *Model) searchStatus() string {
 			return base + "（按 v 切换）"
 		}
 	}
+}
+
+// searchPlaylistStatus 是歌单结果类型的状态文案；收藏入口只在数据源支持时出现。
+func (m *Model) searchPlaylistStatus() string {
+	s := &m.search
+	switch {
+	case s.playlistsLoading:
+		return "正在搜索歌单「" + m.searchQuery + "」…"
+	case s.playlistsErr != nil && len(s.playlists) == 0:
+		return "歌单搜索失败：" + errReason(s.playlistsErr) + " · 按 r 重试"
+	case len(s.playlists) == 0:
+		return "没有找到匹配的歌单「" + m.searchQuery + "」· / 重新搜索"
+	}
+	hint := "v 切回歌曲"
+	if m.playlistCollectSupported() {
+		hint = "c 收藏/取消收藏 · " + hint
+	}
+	return fmt.Sprintf("歌单 %s · %s · / 重新搜索", m.searchPlaylistCountLabel(), hint)
 }
 
 // searchEnhancedStatus 生成专辑/歌手结果类型的状态文案。三类只在对应
@@ -585,7 +608,7 @@ func (m *Model) prepareQueue() {
 		if api == nil {
 			return kugou.AudioSource{}, errors.New("数据服务未接入")
 		}
-		return api.SongURL(ctx, song, quality)
+		return fetchPlaybackSource(ctx, api, song, quality, m.qualityFallback)
 	})
 	q.SetPlay(func(ctx context.Context, song kugou.Song, src kugou.AudioSource) error {
 		if pb == nil {
@@ -757,12 +780,25 @@ func (m *Model) onPlayResult(msg playResultMsg) tea.Cmd {
 			m.status = "需要登录后才能播放 · F5 扫码 · 8 账号页"
 			return nil
 		}
+		if errors.Is(msg.err, kugou.ErrQualityUnavailable) {
+			if m.quality == kugou.QualityHiRes {
+				m.status = "该曲不支持 Hi-Res，FLAC 与 320K 回退也未取到地址 · 设置页可改音质后重试 · n 手动下一首"
+			} else {
+				m.status = "该曲不支持所选音质 · 设置页可改音质后重试 · n 手动下一首"
+			}
+			return nil
+		}
 		m.status = "播放失败：" + errReason(msg.err) + " · Enter 重试 · n 手动下一首"
 		return nil
 	}
 	m.nowPlaying = msg.song.Hash
 	m.nowSong = msg.song
 	m.status = "正在播放：" + songLabel(msg.song)
+	if fb, ok := m.takeQualityFallback(msg.song.Hash); ok {
+		// 显式降级：说明本次实际档位，并给出下一步，不静默改变体验。
+		m.status = fmt.Sprintf("该曲不支持 %s，已按 %s 播放 · 下次起播仍用 %s · 设置页可改音质",
+			qualityLabel(fb.from), qualityLabel(fb.to), qualityLabel(fb.from))
+	}
 	// 曲目真正起播后再发布桌面快照：cmd 侧据此发切歌通知并更新 MPRIS 元数据。
 	m.publishDesktop()
 	return m.afterTrackStarted(msg.song)

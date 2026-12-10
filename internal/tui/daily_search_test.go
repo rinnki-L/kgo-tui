@@ -161,7 +161,7 @@ func TestSearchViewSnapshot(t *testing.T) {
 			t.Fatalf("v 后 kind = %v, want 歌单", m.search.kind)
 		}
 		frame := plainContent(m.View())
-		for _, want := range []string{"搜索 · 歌单", "示例歌单", "2 首"} {
+		for _, want := range []string{"搜索 · 歌单", "示例歌单", "2首"} {
 			if !strings.Contains(frame, want) {
 				t.Errorf("歌单帧中缺少 %q\n%s", want, frame)
 			}
