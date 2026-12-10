@@ -60,7 +60,7 @@ func (m Model) playlistDetailTableLines(innerW, innerH int) []string {
 	if leading >= 2 {
 		pl := m.detailState.playlist
 		head := "  ♪ 封面占位  " + fit(pl.Name, max(1, innerW-14))
-		lines = append(lines, m.styles.AccentBold.Render(fit(head, innerW)))
+		lines = append(lines, m.ui.AccentBold(fit(head, innerW)))
 		owner := pl.Owner
 		if owner == "" {
 			owner = "我"
@@ -69,7 +69,7 @@ func (m Model) playlistDetailTableLines(innerW, innerH int) []string {
 		if m.page == PageExplore {
 			note = fmt.Sprintf("  %d 首 · %s · Enter 播放 · c 收藏 · f 加入其他歌单 · Esc 返回探索", m.detailCount(), owner)
 		}
-		lines = append(lines, m.styles.Muted.Render(fit(note, innerW)))
+		lines = append(lines, m.ui.Muted(fit(note, innerW)))
 	}
 	return append(lines, m.songTableLines(innerW, innerH-leading, m.detailState.songs)...)
 }
@@ -85,7 +85,7 @@ func (m Model) minePlaylistLines(innerW, innerH int) []string {
 	nameW := max(8, innerW-14)
 	if !compact && avail > 0 {
 		header := "   " + " # " + fit("歌单名", nameW) + " 曲目数"
-		lines = append(lines, m.styles.Muted.Render(fit(header, innerW)))
+		lines = append(lines, m.ui.Muted(fit(header, innerW)))
 		avail--
 	}
 	rowH := 1
@@ -111,18 +111,18 @@ func (m Model) minePlaylistLines(innerW, innerH int) []string {
 			line1 := fit(lead+fit(pl.Name, max(1, innerW-lipglossWidth(lead))), innerW)
 			line2 := fit(strings.Repeat(" ", lipglossWidth(lead))+fit(count, max(1, innerW-lipglossWidth(lead))), innerW)
 			if selected {
-				lines = append(lines, m.styles.Selection.Render(line1), m.styles.Selection.Render(line2))
+				lines = append(lines, m.ui.Selection(line1), m.ui.Selection(line2))
 			} else {
-				lines = append(lines, m.styles.Text.Render(line1), m.styles.Muted.Render(line2))
+				lines = append(lines, m.ui.Text(line1), m.ui.Muted(line2))
 			}
 			continue
 		}
 		plain := fit(marker+num+fit(pl.Name, nameW)+" "+count, innerW)
 		if selected {
-			lines = append(lines, m.styles.Selection.Render(plain))
+			lines = append(lines, m.ui.Selection(plain))
 		} else {
-			lines = append(lines, m.styles.Text.Render(marker+num+fit(pl.Name, nameW))+
-				m.styles.Muted.Render(" "+count))
+			lines = append(lines, m.ui.Text(marker+num+fit(pl.Name, nameW))+
+				m.ui.Muted(" "+count))
 		}
 	}
 	return lines
@@ -179,7 +179,7 @@ func (m Model) songTableLines(innerW, innerH int, songs []kugou.Song) []string {
 	avail := innerH
 
 	if m.page == PageDaily && m.daily.err != nil && len(songs) > 0 && avail > 0 {
-		lines = append(lines, m.styles.Error.Render(fit("⚠ 加载失败："+errReason(m.daily.err)+" · 按 r 重试", innerW)))
+		lines = append(lines, m.ui.Error(fit("⚠ 加载失败："+errReason(m.daily.err)+" · 按 r 重试", innerW)))
 		avail--
 	}
 
@@ -187,7 +187,7 @@ func (m Model) songTableLines(innerW, innerH int, songs []kugou.Song) []string {
 		header := "   " + " # " +
 			fit("歌曲", titleW) + " " + fit("歌手", artistW) + " " +
 			fit("时长", colDur) + " " + "♥"
-		lines = append(lines, m.styles.Muted.Render(fit(header, innerW)))
+		lines = append(lines, m.ui.Muted(fit(header, innerW)))
 		avail--
 	}
 
@@ -237,24 +237,26 @@ func (m Model) songRow(song kugou.Song, idx int, selected, playing bool, like st
 	plain := marker + num + title + " " + artist + " " + dur + " " + like
 	plain = fit(plain, innerW)
 	if selected {
-		return m.styles.Selection.Render(plain)
+		return m.ui.Selection(plain)
 	}
 
-	markerStyle := m.styles.Faint
-	titleStyle := m.styles.Text
+	markerOut := m.ui.Faint(marker)
 	if playing {
-		markerStyle = m.styles.Playing
-		titleStyle = m.styles.Playing.Bold(true)
+		markerOut = m.ui.Playing(marker)
 	}
-	likeStyle := m.styles.Faint
+	titleOut := m.ui.Text(title)
+	if playing {
+		titleOut = m.ui.PlayingBold(title)
+	}
+	likeOut := m.ui.Faint(like)
 	if m.likedFor(song) {
-		likeStyle = m.styles.Warning
+		likeOut = m.ui.Warning(like)
 	}
-	return markerStyle.Render(marker) +
-		m.styles.Muted.Render(num) +
-		titleStyle.Render(title) +
-		m.styles.Muted.Render(" "+artist+" "+dur+" ") +
-		likeStyle.Render(like)
+	return markerOut +
+		m.ui.Muted(num) +
+		titleOut +
+		m.ui.Muted(" "+artist+" "+dur+" ") +
+		likeOut
 }
 
 func (m Model) compactSongLines(song kugou.Song, idx int, selected, playing bool, like string, innerW, titleW, artistW int) []string {
@@ -266,19 +268,19 @@ func (m Model) compactSongLines(song kugou.Song, idx int, selected, playing bool
 
 	if selected {
 		return []string{
-			m.styles.Selection.Render(fit(lead+title, innerW)),
-			m.styles.Selection.Render(fit(strings.Repeat(" ", lipglossWidth(lead))+sub, innerW)),
+			m.ui.Selection(fit(lead+title, innerW)),
+			m.ui.Selection(fit(strings.Repeat(" ", lipglossWidth(lead))+sub, innerW)),
 		}
 	}
-	markerStyle := m.styles.Faint
-	titleStyle := m.styles.Text
+	markerOut := m.ui.Faint(marker)
+	titleOut := m.ui.Text(title)
 	if playing {
-		markerStyle = m.styles.Playing
-		titleStyle = m.styles.Playing.Bold(true)
+		markerOut = m.ui.Playing(marker)
+		titleOut = m.ui.PlayingBold(title)
 	}
 	return []string{
-		markerStyle.Render(marker) + m.styles.Muted.Render(num) + titleStyle.Render(title),
-		m.styles.Muted.Render(strings.Repeat(" ", lipglossWidth(lead)) + sub),
+		markerOut + m.ui.Muted(num) + titleOut,
+		m.ui.Muted(strings.Repeat(" ", lipglossWidth(lead)) + sub),
 	}
 }
 
@@ -386,16 +388,16 @@ func (m Model) accountScene(innerW, innerH int) accountScene {
 		return m.accountProfileScene(innerW, innerH)
 	}
 	return accountScene{avatarRow: -1, lines: []string{
-		m.styles.Warning.Render("○ 未登录"),
-		m.styles.AccentBold.Render("尚未登录酷狗音乐概念版"),
+		m.ui.Warning("○ 未登录"),
+		m.ui.AccentBold("尚未登录酷狗音乐概念版"),
 		"",
 		"扫码后可加载资料、每日推荐、歌单与收藏",
 		"",
-		m.styles.Text.Render("F5 扫码登录"),
-		m.styles.Text.Render("F6 短信登录"),
+		m.ui.Text("F5 扫码登录"),
+		m.ui.Text("F6 短信登录"),
 		"",
-		m.styles.Muted.Render("h 播放历史（本地记录，登录后可回放）"),
-		m.styles.Faint.Render("1–8 切页 · ? 查看键位"),
+		m.ui.Muted("h 播放历史（本地记录，登录后可回放）"),
+		m.ui.Faint("1–8 切页 · ? 查看键位"),
 	}}
 }
 
@@ -407,7 +409,7 @@ func (m Model) accountHubScene(innerW, innerH int) accountScene {
 	u := m.profile.user
 	if m.auth == authLoggedIn || u.UserID != "" || u.Nickname != "" {
 		head := "● 已登录 · " + displayNickname(u)
-		lines = append(lines, m.styles.Playing.Render(truncateText(head, max(1, innerW))))
+		lines = append(lines, m.ui.Playing(truncateText(head, max(1, innerW))))
 		meta := "ID " + fallback(u.UserID, "—")
 		if m.profile.loading {
 			meta += " · 正在刷新资料…"
@@ -420,24 +422,24 @@ func (m Model) accountHubScene(innerW, innerH int) accountScene {
 				meta += " · " + vipSummary(m.vip.status)
 			}
 		}
-		lines = append(lines, m.styles.Muted.Render(truncateText(meta, max(1, innerW))))
+		lines = append(lines, m.ui.Muted(truncateText(meta, max(1, innerW))))
 	} else {
-		lines = append(lines, m.styles.Warning.Render("○ 未登录"))
+		lines = append(lines, m.ui.Warning("○ 未登录"))
 	}
 	lines = append(lines, "")
 
 	switch {
 	case m.accounts.loading && !m.accounts.loaded:
-		lines = append(lines, m.styles.Faint.Render("正在读取已保存账号…"))
+		lines = append(lines, m.ui.Faint("正在读取已保存账号…"))
 	case m.accounts.err != nil:
-		lines = append(lines, m.styles.Error.Render(truncateText("读取账号列表失败："+errReason(m.accounts.err), max(1, innerW))))
-		lines = append(lines, m.styles.Muted.Render("按 r 重试 · n 扫码新增 · F6 短信登录"))
+		lines = append(lines, m.ui.Error(truncateText("读取账号列表失败："+errReason(m.accounts.err), max(1, innerW))))
+		lines = append(lines, m.ui.Muted("按 r 重试 · n 扫码新增 · F6 短信登录"))
 	case len(m.accounts.items) == 0:
-		lines = append(lines, m.styles.AccentBold.Render("暂无已保存账号"))
-		lines = append(lines, m.styles.Text.Render("n 扫码新增 · F6 短信登录"))
-		lines = append(lines, m.styles.Faint.Render("登录成功后账号会保存在本机"))
+		lines = append(lines, m.ui.AccentBold("暂无已保存账号"))
+		lines = append(lines, m.ui.Text("n 扫码新增 · F6 短信登录"))
+		lines = append(lines, m.ui.Faint("登录成功后账号会保存在本机"))
 	default:
-		lines = append(lines, m.styles.AccentBold.Render("已保存账号（↑/↓ 选择）"))
+		lines = append(lines, m.ui.AccentBold("已保存账号（↑/↓ 选择）"))
 		lines = append(lines, m.accountRows(innerW, innerH-len(lines)-4)...)
 	}
 
@@ -447,13 +449,13 @@ func (m Model) accountHubScene(innerW, innerH int) accountScene {
 		"F6 短信登录 · F5 重新扫码 · F9/L 退出登录",
 		"r 刷新 · h 播放历史 · ? 键位",
 	}
-	lines = append(lines, m.styles.Faint.Render(strings.Repeat("─", clampInt(innerW-14, 10, 32))))
+	lines = append(lines, m.ui.Faint(strings.Repeat("─", clampInt(innerW-14, 10, 32))))
 	for _, a := range actions {
-		lines = append(lines, m.styles.Muted.Render(truncateText(a, max(1, innerW))))
+		lines = append(lines, m.ui.Muted(truncateText(a, max(1, innerW))))
 	}
 	if len(lines) > innerH {
 		lines = lines[:innerH]
-		lines[len(lines)-1] = m.styles.Faint.Render(truncateText("… 放大终端查看完整账号列表", max(1, innerW)))
+		lines[len(lines)-1] = m.ui.Faint(truncateText("… 放大终端查看完整账号列表", max(1, innerW)))
 	}
 	sc.lines = lines
 	return sc
@@ -508,9 +510,9 @@ func (m Model) accountRows(innerW, innerH int) []string {
 			line1 := marker + fit(name, max(1, innerW-8)) + active
 			line2 := "   " + fit("ID "+fallback(item.UserID, "—")+" · "+source+" · "+when, max(1, innerW-3))
 			if selected {
-				out = append(out, m.styles.Selection.Render(fit(line1, innerW)), m.styles.Selection.Render(fit(line2, innerW)))
+				out = append(out, m.ui.Selection(fit(line1, innerW)), m.ui.Selection(fit(line2, innerW)))
 			} else {
-				out = append(out, m.styles.Text.Render(fit(line1, innerW)), m.styles.Muted.Render(fit(line2, innerW)))
+				out = append(out, m.ui.Text(fit(line1, innerW)), m.ui.Muted(fit(line2, innerW)))
 			}
 			continue
 		}
@@ -522,9 +524,9 @@ func (m Model) accountRows(innerW, innerH int) []string {
 			fit(source, srcW) + " " + fit(when, timeW) + active
 		line = fit(line, innerW)
 		if selected {
-			out = append(out, m.styles.Selection.Render(line))
+			out = append(out, m.ui.Selection(line))
 		} else {
-			out = append(out, m.styles.Muted.Render(line))
+			out = append(out, m.ui.Muted(line))
 		}
 	}
 	return out
@@ -536,7 +538,7 @@ func (m Model) accountProfileScene(innerW, innerH int) accountScene {
 	u := m.profile.user
 	sc := accountScene{avatarRow: -1, avatarW: accountAvatarCellsW, avatarH: accountAvatarCellsH}
 	lines := []string{
-		m.styles.Playing.Render("● 已登录 · 酷狗音乐概念版"),
+		m.ui.Playing("● 已登录 · 酷狗音乐概念版"),
 		"",
 	}
 
@@ -553,24 +555,24 @@ func (m Model) accountProfileScene(innerW, innerH int) accountScene {
 	}
 	lines = append(lines, "╰"+strings.Repeat("─", accountAvatarCellsW)+"╯")
 	if m.avatar.loading {
-		lines = append(lines, m.styles.Faint.Render("头像加载中…"))
+		lines = append(lines, m.ui.Faint("头像加载中…"))
 	} else if m.avatar.err != nil {
-		lines = append(lines, m.styles.Error.Render("头像加载失败 · r 重试"))
+		lines = append(lines, m.ui.Error("头像加载失败 · r 重试"))
 	} else if m.avatar.img == nil && m.settings.ImageProtocol == "off" && strings.TrimSpace(u.AvatarURL) != "" {
-		lines = append(lines, m.styles.Faint.Render("图片协议已关闭 · 按 p 开启（下次启动生效）"))
+		lines = append(lines, m.ui.Faint("图片协议已关闭 · 按 p 开启（下次启动生效）"))
 	}
 
 	vip := m.vipText()
 	lines = append(lines,
 		"",
-		m.styles.AccentBold.Render(truncateText(displayNickname(u), max(1, innerW-4))),
-		m.styles.Muted.Render("ID  "+fallback(u.UserID, "—")),
-		m.styles.Muted.Render(truncateText(vip, max(1, innerW-4))),
+		m.ui.AccentBold(truncateText(displayNickname(u), max(1, innerW-4))),
+		m.ui.Muted("ID  "+fallback(u.UserID, "—")),
+		m.ui.Muted(truncateText(vip, max(1, innerW-4))),
 	)
 	if m.profile.loading {
-		lines = append(lines, m.styles.Faint.Render("正在刷新资料…"))
+		lines = append(lines, m.ui.Faint("正在刷新资料…"))
 	} else if m.profile.err != nil {
-		lines = append(lines, m.styles.Error.Render("资料加载失败："+errReason(m.profile.err)+" · r 重试"))
+		lines = append(lines, m.ui.Error("资料加载失败："+errReason(m.profile.err)+" · r 重试"))
 	}
 	// 宽屏下补充真实来源与已解锁能力，避免资料卡只剩三行字。
 	if innerH >= 26 {
@@ -587,7 +589,7 @@ func (m Model) accountProfileScene(innerW, innerH int) accountScene {
 		}
 		lines = append(lines, "")
 		for _, f := range facts {
-			lines = append(lines, m.styles.Muted.Render(padRight(f, factW)))
+			lines = append(lines, m.ui.Muted(padRight(f, factW)))
 		}
 	}
 	divider := strings.Repeat("─", clampInt(innerW-14, 10, 32))
@@ -602,7 +604,7 @@ func (m Model) accountProfileScene(innerW, innerH int) accountScene {
 			actionW = w
 		}
 	}
-	lines = append(lines, "", m.styles.Faint.Render(divider))
+	lines = append(lines, "", m.ui.Faint(divider))
 	for i, a := range actions {
 		style := m.styles.Text
 		if i == len(actions)-1 {
@@ -611,7 +613,7 @@ func (m Model) accountProfileScene(innerW, innerH int) accountScene {
 		lines = append(lines, style.Render(padRight(a, actionW)))
 	}
 	if len(lines)+1 <= innerH {
-		lines = append(lines, m.styles.Faint.Render("1–8 切页 · ? 键位"))
+		lines = append(lines, m.ui.Faint("1–8 切页 · ? 键位"))
 	}
 	sc.lines = lines
 	return sc
@@ -623,15 +625,15 @@ func (m Model) accountQRScene(innerW, innerH int) accountScene {
 	var lines []string
 	if m.auth == authLoggedIn {
 		lines = append(lines,
-			m.styles.Warning.Render("◐ 切换账号"),
-			m.styles.Faint.Render("扫码成功后将替换当前登录 · Esc 取消"),
+			m.ui.Warning("◐ 切换账号"),
+			m.ui.Faint("扫码成功后将替换当前登录 · Esc 取消"),
 		)
 	} else {
-		lines = append(lines, m.styles.Warning.Render("○ 未登录"))
+		lines = append(lines, m.ui.Warning("○ 未登录"))
 	}
-	lines = append(lines, m.styles.AccentBold.Render(scanStatusText(m.qr.status, m.qr.lastErr)))
+	lines = append(lines, m.ui.AccentBold(scanStatusText(m.qr.status, m.qr.lastErr)))
 	if m.qr.loading {
-		lines = append(lines, m.styles.Muted.Render("正在获取二维码…"))
+		lines = append(lines, m.ui.Muted("正在获取二维码…"))
 		sc.lines = lines
 		return sc
 	}
@@ -642,22 +644,22 @@ func (m Model) accountQRScene(innerW, innerH int) accountScene {
 	}
 	switch {
 	case artW == 0:
-		lines = append(lines, m.styles.Error.Render("二维码不可用 · r 刷新"))
+		lines = append(lines, m.ui.Error("二维码不可用 · r 刷新"))
 	case artW > innerW-2:
-		lines = append(lines, m.styles.Warning.Render(
+		lines = append(lines, m.ui.Warning(
 			fmt.Sprintf("二维码需 %d 列，当前内容区 %d 列", artW, innerW)))
-		lines = append(lines, m.styles.Muted.Render("请加宽终端，或按 u 显示登录链接 / e 导出 PNG"))
+		lines = append(lines, m.ui.Muted("请加宽终端，或按 u 显示登录链接 / e 导出 PNG"))
 	case artH+6 > innerH:
-		lines = append(lines, m.styles.Warning.Render(
+		lines = append(lines, m.ui.Warning(
 			fmt.Sprintf("二维码需 %d 行，当前内容区 %d 行", artH+6, innerH)))
-		lines = append(lines, m.styles.Muted.Render("请放大终端，或按 e 导出 PNG 用手机相册选图"))
+		lines = append(lines, m.ui.Muted("请放大终端，或按 e 导出 PNG 用手机相册选图"))
 	default:
 		lines = append(lines, "")
 		lines = append(lines, art...)
 	}
 	lines = append(lines, "")
-	lines = append(lines, m.styles.Text.Render("备用码："+formatBackupCode(m.qr.challenge.Key)))
-	lines = append(lines, m.styles.Faint.Render("e 导出 PNG · u 登录链接 · F5 重新扫码 · r 刷新 · Esc 取消"))
+	lines = append(lines, m.ui.Text("备用码："+formatBackupCode(m.qr.challenge.Key)))
+	lines = append(lines, m.ui.Faint("e 导出 PNG · u 登录链接 · F5 重新扫码 · r 刷新 · Esc 取消"))
 	sc.lines = lines
 	return sc
 }
@@ -691,7 +693,7 @@ func (m Model) playlistTableLines(innerW, innerH int) []string {
 	}
 	if !compact && avail > 0 {
 		header := "   " + " # " + fit("歌单名", nameW) + " " + fit("创建者", ownerW) + " " + "曲目"
-		lines = append(lines, m.styles.Muted.Render(fit(header, innerW)))
+		lines = append(lines, m.ui.Muted(fit(header, innerW)))
 		avail--
 	}
 	rowH := 1
@@ -719,9 +721,9 @@ func (m Model) playlistTableLines(innerW, innerH int) []string {
 			line1 := fit(lead+fit(pl.Name, max(1, innerW-lipglossWidth(lead))), innerW)
 			line2 := fit(strings.Repeat(" ", lipglossWidth(lead))+fit(fmt.Sprintf("%s · %d 首", pl.Owner, pl.Count), max(1, innerW-lipglossWidth(lead))), innerW)
 			if selected {
-				lines = append(lines, m.styles.Selection.Render(line1), m.styles.Selection.Render(line2))
+				lines = append(lines, m.ui.Selection(line1), m.ui.Selection(line2))
 			} else {
-				lines = append(lines, m.styles.Text.Render(line1), m.styles.Muted.Render(line2))
+				lines = append(lines, m.ui.Text(line1), m.ui.Muted(line2))
 			}
 			continue
 		}
@@ -729,10 +731,10 @@ func (m Model) playlistTableLines(innerW, innerH int) []string {
 		plain := marker + num + fit(pl.Name, nameW) + " " + fit(pl.Owner, ownerW) + " " + count
 		plain = fit(plain, innerW)
 		if selected {
-			lines = append(lines, m.styles.Selection.Render(plain))
+			lines = append(lines, m.ui.Selection(plain))
 		} else {
-			lines = append(lines, m.styles.Text.Render(marker+num+fit(pl.Name, nameW))+
-				m.styles.Muted.Render(" "+fit(pl.Owner, ownerW)+" "+count))
+			lines = append(lines, m.ui.Text(marker+num+fit(pl.Name, nameW))+
+				m.ui.Muted(" "+fit(pl.Owner, ownerW)+" "+count))
 		}
 	}
 	return lines
@@ -784,7 +786,7 @@ func (m Model) albumSearchTableLines(innerW, innerH int) []string {
 	nameW, artistW := songCols(innerW)
 	if !compact && avail > 0 {
 		header := "   " + " # " + fit("专辑", nameW) + " " + fit("歌手", artistW) + " 曲目"
-		lines = append(lines, m.styles.Muted.Render(fit(header, innerW)))
+		lines = append(lines, m.ui.Muted(fit(header, innerW)))
 		avail--
 	}
 	rowH := 1
@@ -811,19 +813,19 @@ func (m Model) albumSearchTableLines(innerW, innerH int) []string {
 			sub := fit(strings.Join(album.Artists, " / ")+" · "+fmt.Sprintf("%d 首", album.SongCount), max(1, innerW-lipglossWidth(lead)))
 			line2 := fit(strings.Repeat(" ", lipglossWidth(lead))+sub, innerW)
 			if selected {
-				lines = append(lines, m.styles.Selection.Render(line1), m.styles.Selection.Render(line2))
+				lines = append(lines, m.ui.Selection(line1), m.ui.Selection(line2))
 			} else {
-				lines = append(lines, m.styles.Text.Render(line1), m.styles.Muted.Render(line2))
+				lines = append(lines, m.ui.Text(line1), m.ui.Muted(line2))
 			}
 			continue
 		}
 		count := fmt.Sprintf("%3d首", album.SongCount)
 		plain := fit(marker+num+fit(album.Name, nameW)+" "+artists+" "+count, innerW)
 		if selected {
-			lines = append(lines, m.styles.Selection.Render(plain))
+			lines = append(lines, m.ui.Selection(plain))
 		} else {
-			lines = append(lines, m.styles.Text.Render(marker+num+fit(album.Name, nameW))+
-				m.styles.Muted.Render(" "+artists+" "+count))
+			lines = append(lines, m.ui.Text(marker+num+fit(album.Name, nameW))+
+				m.ui.Muted(" "+artists+" "+count))
 		}
 	}
 	return lines
@@ -839,7 +841,7 @@ func (m Model) artistSearchTableLines(innerW, innerH int) []string {
 	nameW, fansW := songCols(innerW)
 	if !compact && avail > 0 {
 		header := "   " + " # " + fit("歌手", nameW) + " " + fit("粉丝", fansW)
-		lines = append(lines, m.styles.Muted.Render(fit(header, innerW)))
+		lines = append(lines, m.ui.Muted(fit(header, innerW)))
 		avail--
 	}
 	rowH := 1
@@ -865,18 +867,18 @@ func (m Model) artistSearchTableLines(innerW, innerH int) []string {
 			line1 := fit(lead+fit(artist.Name, max(1, innerW-lipglossWidth(lead))), innerW)
 			line2 := fit(strings.Repeat(" ", lipglossWidth(lead))+fit("粉丝 "+fans, max(1, innerW-lipglossWidth(lead))), innerW)
 			if selected {
-				lines = append(lines, m.styles.Selection.Render(line1), m.styles.Selection.Render(line2))
+				lines = append(lines, m.ui.Selection(line1), m.ui.Selection(line2))
 			} else {
-				lines = append(lines, m.styles.Text.Render(line1), m.styles.Muted.Render(line2))
+				lines = append(lines, m.ui.Text(line1), m.ui.Muted(line2))
 			}
 			continue
 		}
 		plain := fit(marker+num+fit(artist.Name, nameW)+" "+fit(fans, fansW), innerW)
 		if selected {
-			lines = append(lines, m.styles.Selection.Render(plain))
+			lines = append(lines, m.ui.Selection(plain))
 		} else {
-			lines = append(lines, m.styles.Text.Render(marker+num+fit(artist.Name, nameW))+
-				m.styles.Muted.Render(" "+fit(fans, fansW)))
+			lines = append(lines, m.ui.Text(marker+num+fit(artist.Name, nameW))+
+				m.ui.Muted(" "+fit(fans, fansW)))
 		}
 	}
 	return lines

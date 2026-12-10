@@ -694,7 +694,7 @@ func (m Model) fmScene(w, h int) fmScene {
 	}
 
 	header := fmt.Sprintf("♪ 私人 FM  频道 ‹ %s ›   音量 %d%%   m 切换频道", fmModeLabel(m.fm.mode), m.volume)
-	headerLine := m.styles.AccentBold.Render(truncateText(header, max(1, w-2)))
+	headerLine := m.ui.AccentBold(truncateText(header, max(1, w-2)))
 
 	coverW := clampInt(w/4, 12, 24)
 	coverH := max(4, coverW/2)
@@ -727,7 +727,7 @@ func (m Model) fmScene(w, h int) fmScene {
 	if h >= 19 {
 		lines := make([]string, 0, h)
 		lines = append(lines, headerLine)
-		lines = append(lines, m.styles.Muted.Render(truncateText(fmModeDesc(m.fm.mode), w)))
+		lines = append(lines, m.ui.Muted(truncateText(fmModeDesc(m.fm.mode), w)))
 		lines = append(lines, "")
 
 		coverRow := len(lines)
@@ -735,8 +735,8 @@ func (m Model) fmScene(w, h int) fmScene {
 		for _, ln := range coverLines {
 			lines = append(lines, ln)
 		}
-		lines = append(lines, m.styles.AccentBold.Render(truncateText(title, max(1, w-4)))+" "+heartStyle.Render(heart))
-		lines = append(lines, m.styles.Muted.Render(truncateText(subtitle, max(1, w-4))))
+		lines = append(lines, m.ui.AccentBold(truncateText(title, max(1, w-4)))+" "+heartStyle.Render(heart))
+		lines = append(lines, m.ui.Muted(truncateText(subtitle, max(1, w-4))))
 		lines = append(lines, "")
 
 		lyrics := m.fmLyricLines(2, pos)
@@ -755,18 +755,18 @@ func (m Model) fmScene(w, h int) fmScene {
 		sc.barX = lipglossWidth(prefix)
 
 		ctlIdx := len(lines)
-		lines = append(lines, m.styles.Muted.Render(controls))
+		lines = append(lines, m.ui.Muted(controls))
 		if idx := strings.Index(controls, icon); idx >= 0 {
 			sc.playW = width(icon)
 			sc.playX = lipglossWidth(controls[:idx])
 			sc.playY = ctlIdx
 		}
 
-		lines = append(lines, m.styles.Faint.Render(truncateText(nextLine, max(1, w-2))))
+		lines = append(lines, m.ui.Faint(truncateText(nextLine, max(1, w-2))))
 		if m.fm.notice != "" {
-			lines = append(lines, m.styles.Warning.Render(truncateText("⚠ "+m.fm.notice, max(1, w-2))))
+			lines = append(lines, m.ui.Warning(truncateText("⚠ "+m.fm.notice, max(1, w-2))))
 		}
-		lines = append(lines, m.styles.Faint.Render("i 沉浸 · Esc/q 返回 · ? 帮助"))
+		lines = append(lines, m.ui.Faint("i 沉浸 · Esc/q 返回 · ? 帮助"))
 
 		sc.lines = lines
 		sc.coverW, sc.coverH = coverW, coverH
@@ -786,8 +786,8 @@ func (m Model) fmScene(w, h int) fmScene {
 	leftLines := m.coverPlaceholder(coverW, coverH)
 
 	right := []string{
-		m.styles.AccentBold.Render(truncateText(title, max(1, rightW-2))) + " " + heartStyle.Render(heart),
-		m.styles.Muted.Render(truncateText(subtitle, max(1, rightW-2))),
+		m.ui.AccentBold(truncateText(title, max(1, rightW-2))) + " " + heartStyle.Render(heart),
+		m.ui.Muted(truncateText(subtitle, max(1, rightW-2))),
 		"",
 	}
 	right = append(right, m.fmLyricLines(1, pos)...)
@@ -804,15 +804,15 @@ func (m Model) fmScene(w, h int) fmScene {
 	sc.barX = leftW + 2 + lipglossWidth(prefix)
 
 	ctlIdx := len(right)
-	right = append(right, m.styles.Muted.Render(truncateText(controls, max(1, rightW-2))))
+	right = append(right, m.ui.Muted(truncateText(controls, max(1, rightW-2))))
 	if idx := strings.Index(controls, icon); idx >= 0 {
 		sc.playW = width(icon)
 		sc.playX = leftW + 2 + lipglossWidth(controls[:idx])
 		sc.playY = ctlIdx + 1
 	}
-	right = append(right, m.styles.Faint.Render(truncateText(nextLine, max(1, rightW-2))))
+	right = append(right, m.ui.Faint(truncateText(nextLine, max(1, rightW-2))))
 	if m.fm.notice != "" {
-		right = append(right, m.styles.Warning.Render(truncateText("⚠ "+m.fm.notice, max(1, rightW-2))))
+		right = append(right, m.ui.Warning(truncateText("⚠ "+m.fm.notice, max(1, rightW-2))))
 	}
 
 	lines := []string{headerLine}
@@ -828,7 +828,7 @@ func (m Model) fmScene(w, h int) fmScene {
 		}
 		lines = append(lines, centerText(l, leftW)+"  "+padRight(r, rightW))
 	}
-	lines = append(lines, m.styles.Faint.Render("i 沉浸 · Esc/q 返回 · ? 帮助"))
+	lines = append(lines, m.ui.Faint("i 沉浸 · Esc/q 返回 · ? 帮助"))
 
 	sc.lines = lines
 	sc.coverW, sc.coverH = coverW, coverH
@@ -871,9 +871,9 @@ func (m Model) fmLyricLines(n int, pos time.Duration) []string {
 	}
 	if len(m.lyric.lines) == 0 {
 		if m.lyric.loading {
-			return []string{m.styles.Faint.Render("歌词加载中…")}
+			return []string{m.ui.Faint("歌词加载中…")}
 		}
-		return []string{m.styles.Faint.Render("暂无歌词")}
+		return []string{m.ui.Faint("暂无歌词")}
 	}
 	idx := currentLyricIndex(m.lyric.lines, pos)
 	if idx < 0 {
@@ -885,7 +885,7 @@ func (m Model) fmLyricLines(n int, pos time.Duration) []string {
 			out = append(out, m.renderLyricLine(m.lyric.lines[i], pos, true))
 			continue
 		}
-		out = append(out, m.styles.Faint.Render(lyricDisplayText(m.lyric.lines[i], m.lyric.mode, pos)))
+		out = append(out, m.ui.Faint(lyricDisplayText(m.lyric.lines[i], m.lyric.mode, pos)))
 	}
 	for len(out) < n {
 		out = append(out, "")

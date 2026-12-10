@@ -433,6 +433,8 @@ type Model struct {
 
 	theme  theme.Theme
 	styles theme.Styles
+	// ui 是样式与边框的逐帧渲染缓存；随主题重建，Model 副本共享同一指针。
+	ui *renderKit
 
 	playback player.Playback
 	status   string
@@ -466,6 +468,7 @@ func New(pb player.Playback, opts ...Option) Model {
 	for _, opt := range opts {
 		opt(&m)
 	}
+	m.ui = newRenderKit(m.theme, m.styles)
 	// 启动音量在构造期一次性应用；之后所有调整都走 setVolumePercent。
 	if m.playback != nil {
 		m.playback.SetVolume(float64(m.volume) / 100)

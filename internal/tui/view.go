@@ -16,6 +16,9 @@ import (
 // View 返回 tea.View；AltScreen、MouseMode、WindowTitle 都作为 View 字段，
 // 每帧在这里设置。命中区基于本帧布局生成，鼠标到达时由 OnMouse 查表。
 func (m Model) View() tea.View {
+	if m.ui == nil {
+		m.ui = newRenderKit(m.theme, m.styles)
+	}
 	var content string
 	switch {
 	case m.width <= 0 || m.height <= 0:
@@ -51,23 +54,39 @@ func (m Model) renderLayout() string {
 		return ""
 	}
 	if l.TopHeight <= 0 {
-		return m.renderBottom()
+		return strings.Join(m.renderBottomLines(), "\n")
 	}
 
-	panels := make([]string, 0, 3)
+	// 三个面板与底栏都是固定宽高，按行直接拼接即可；不再经 lipgloss
+	// JoinHorizontal/JoinVertical 反复拆行、测宽再组装。
+	var nav, right, bottom []string
 	if l.NavVisible {
-		panels = append(panels, m.renderNav(l.TopHeight))
+		nav = m.renderNavLines(l.TopHeight)
 	}
-	panels = append(panels, m.renderContent(l.TopHeight))
+	content := m.renderContentLines(l.TopHeight)
 	if l.RightVisible {
-		panels = append(panels, m.renderRight(l.TopHeight))
+		right = m.renderRightLines(l.TopHeight)
 	}
-	top := lipgloss.JoinHorizontal(lipgloss.Top, panels...)
-	body := lipgloss.JoinVertical(lipgloss.Top, top, m.renderBottom())
-	return fitScreen(body, l.Width, l.Height)
+	bottom = m.renderBottomLines()
+
+	rows := make([]string, 0, l.TopHeight+len(bottom))
+	for i := 0; i < l.TopHeight; i++ {
+		switch {
+		case nav != nil && right != nil:
+			rows = append(rows, nav[i]+content[i]+right[i])
+		case nav != nil:
+			rows = append(rows, nav[i]+content[i])
+		case right != nil:
+			rows = append(rows, content[i]+right[i])
+		default:
+			rows = append(rows, content[i])
+		}
+	}
+	rows = append(rows, bottom...)
+	return strings.Join(rows, "\n")
 }
 
-func (m Model) renderNav(h int) string {
+func (m Model) renderNavLines(h int) []string {
 	innerW := NavWidth - 2
 	innerH := max(0, h-2)
 	rows := make([]string, 0, innerH)
@@ -81,29 +100,29 @@ func (m Model) renderNav(h int) string {
 		row := fmt.Sprintf("%s %d %s", marker, i+1, p.Title())
 		row = padRight(row, innerW)
 		if i == m.navIdx {
-			row = m.styles.Selection.Render(row)
+			row = m.ui.Selection(row)
 		} else {
-			row = m.styles.Muted.Render(row)
+			row = m.ui.Muted(row)
 		}
 		rows = append(rows, row)
 	}
 
 	// 登录状态固定在导航底部。
-	loginLabel, loginStyle := "○ 未登录", m.styles.Warning
+	login := m.ui.Warning("○ 未登录")
 	if m.auth == authLoggedIn {
-		loginLabel, loginStyle = "● 已登录", m.styles.Playing
+		login = m.ui.Playing("● 已登录")
 	}
-	login := loginStyle.Render(loginLabel)
+	blank := strings.Repeat(" ", innerW)
 	for len(rows) < innerH-1 {
-		rows = append(rows, strings.Repeat(" ", innerW))
+		rows = append(rows, blank)
 	}
 	if len(rows) < innerH {
 		rows = append(rows, padRight(login, innerW))
 	}
-	return m.panel(NavWidth, h, "导航", m.focus == FocusNavigation, strings.Join(rows, "\n"))
+	return m.panelLines(NavWidth, h, "导航", m.focus == FocusNavigation, rows)
 }
 
-func (m Model) renderContent(h int) string {
+func (m Model) renderContentLines(h int) []string {
 	w := m.layout.ContentWidth
 	innerW := max(0, w-2)
 	innerH := max(0, h-2)
@@ -200,8 +219,8 @@ func (m Model) renderContent(h int) string {
 
 	lines := m.contentLines(innerW, innerH)
 	center := !m.listPage() && m.page != PageSettings
-	body := placeLines(lines, innerW, innerH, center)
-	return m.panel(w, h, title, m.focus == FocusContent, body)
+	body := placeLinesSlice(lines, innerW, innerH, center)
+	return m.panelLines(w, h, title, m.focus == FocusContent, body)
 }
 
 func (m Model) contentLines(innerW, innerH int) []string {
@@ -244,7 +263,7 @@ func (m Model) contentLines(innerW, innerH int) []string {
 	return nil
 }
 
-func (m Model) renderRight(h int) string {
+func (m Model) renderRightLines(h int) []string {
 	w := m.layout.RightWidth
 	innerW := max(0, w-2)
 	innerH := max(0, h-2)
@@ -298,33 +317,33 @@ func (m Model) renderRight(h int) string {
 	}
 	lines = append(lines, m.coverPlaceholder(rightCoverW, rightCoverH)...)
 	if m.cover.err != nil {
-		lines = append(lines, m.styles.Error.Render(fit("封面加载失败 · i 后按 r 重试", innerW)))
+		lines = append(lines, m.ui.Error(fit("封面加载失败 · i 后按 r 重试", innerW)))
 	} else if m.cover.loading {
-		lines = append(lines, m.styles.Faint.Render(fit("封面加载中…", innerW)))
+		lines = append(lines, m.ui.Faint(fit("封面加载中…", innerW)))
 	}
 	lines = append(lines,
 		"",
-		m.styles.Bold.Render(fit(title, max(1, innerW-2))),
-		m.styles.Muted.Render(fit(artist, max(1, innerW-2))),
-		m.styles.Faint.Render(fit(album, max(1, innerW-2))),
+		m.ui.Bold(fit(title, max(1, innerW-2))),
+		m.ui.Muted(fit(artist, max(1, innerW-2))),
+		m.ui.Faint(fit(album, max(1, innerW-2))),
 		"",
 	)
 	if song.Title != "" {
 		if m.likedFor(song) {
-			lines = append(lines, m.styles.Warning.Render(fit("♥ 已收藏", innerW)))
+			lines = append(lines, m.ui.Warning(fit("♥ 已收藏", innerW)))
 		} else {
-			lines = append(lines, m.styles.Faint.Render(fit("♡ 未收藏", innerW)))
+			lines = append(lines, m.ui.Faint(fit("♡ 未收藏", innerW)))
 		}
 		lines = append(lines, "")
 	}
 	lines = append(lines,
-		m.styles.Playing.Render(fit(state, innerW)),
-		m.styles.Muted.Render(fit(hint, innerW)),
-		m.styles.Faint.Render(fit(cache, innerW)),
+		m.ui.Playing(fit(state, innerW)),
+		m.ui.Muted(fit(hint, innerW)),
+		m.ui.Faint(fit(cache, innerW)),
 		"",
-		m.styles.Faint.Render(strings.Repeat("─", max(0, innerW-2))),
+		m.ui.Faint(strings.Repeat("─", max(0, innerW-2))),
 		"",
-		m.styles.Muted.Render("歌词 · "+m.lyricModeName()),
+		m.ui.Muted("歌词 · "+m.lyricModeName()),
 	)
 
 	if lyricLines := m.lyricLoadingLines(innerW, 2); lyricLines != nil {
@@ -332,29 +351,28 @@ func (m Model) renderRight(h int) string {
 	} else if line, _, ok := m.currentLyricLine(st.Position); ok {
 		lines = append(lines, fit(m.renderLyricLine(line, st.Position, true), innerW))
 		if line.Translation != "" && m.lyric.mode == lyricCombined {
-			lines = append(lines, m.styles.Faint.Render(fit(line.Translation, innerW)))
+			lines = append(lines, m.ui.Faint(fit(line.Translation, innerW)))
 		}
 	} else {
-		lines = append(lines, m.styles.Faint.Render(fit("暂无歌词", innerW)))
+		lines = append(lines, m.ui.Faint(fit("暂无歌词", innerW)))
 	}
 
 	if bar := drawSpectrum(innerW, spectrumValues(m.playback)); bar != "" {
-		lines = append(lines, "", m.styles.Accent.Render(fit(bar, innerW)))
+		lines = append(lines, "", m.ui.Accent(fit(bar, innerW)))
 	}
-	lines = append(lines, "", m.styles.Faint.Render("双击右侧栏 / i 进入沉浸页"))
-	return m.panel(w, h, "正在播放", false, placeLines(lines, innerW, innerH, false))
+	lines = append(lines, "", m.ui.Faint("双击右侧栏 / i 进入沉浸页"))
+	return m.panelLines(w, h, "正在播放", false, placeLinesSlice(lines, innerW, innerH, false))
 }
 
-func (m Model) renderBottom() string {
+func (m Model) renderBottomLines() []string {
 	l := m.layout
 	w := l.Width
 	h := l.BottomHeight
 	if w <= 0 || h <= 0 {
-		return ""
+		return nil
 	}
 	innerW := max(0, w-2)
-	body := m.bottomLines(innerW)
-	return m.panel(w, h, "", false, strings.Join(body, "\n"))
+	return m.panelLines(w, h, "", false, m.bottomLines(innerW))
 }
 
 func (m Model) bottomLines(innerW int) []string {
@@ -387,7 +405,7 @@ func (m Model) bottomLines(innerW int) []string {
 	}
 	line2 := " " + left2 + strings.Repeat(" ", gap) + right + " "
 	line2 = padRight(line2, innerW)
-	line2 = m.styles.Muted.Render(line2)
+	line2 = m.ui.Muted(line2)
 
 	return []string{line1, line2}
 }
@@ -925,37 +943,66 @@ func (m Model) topModal() (Modal, bool) {
 	return m.modals[len(m.modals)-1], true
 }
 
-// panel 画出固定宽高的圆角面板，标题嵌在顶边框。
-func (m Model) panel(w, h int, title string, focused bool, body string) string {
+// panelLines 画出固定宽高的圆角面板，标题嵌在顶边框，返回恰好 h 行。
+// 边框片段与带标题顶边由 m.ui 缓存；正文按行拼接，避免每帧重建切片与字符串。
+func (m Model) panelLines(w, h int, title string, focused bool, body []string) []string {
 	if w <= 0 || h <= 0 {
-		return ""
+		return nil
 	}
+	if w < 2 || h < 2 {
+		return []string{padRight(strings.Join(body, "\n"), w)}
+	}
+	if m.ui == nil {
+		return m.panelLinesSlow(w, h, title, focused, body)
+	}
+	innerW := w - 2
+	innerH := h - 2
+
+	skins := m.ui.frame(innerW, focused)
+	top := skins.top
+	if title != "" {
+		top = m.ui.top(innerW, focused, title)
+	}
+
+	blank := strings.Repeat(" ", innerW)
+	out := make([]string, 0, h)
+	out = append(out, top)
+	// 调用方（placeLinesSlice/底栏/导航）保证每行已恰好 innerW 列，
+	// 这里不再重复测宽填充。
+	for i := 0; i < innerH; i++ {
+		line := blank
+		if i < len(body) && body[i] != "" {
+			line = padRight(body[i], innerW)
+		}
+		out = append(out, skins.left+line+skins.left)
+	}
+	out = append(out, skins.bottom)
+	return out
+}
+
+// panelLinesSlow 是未初始化渲染缓存时的等价实现（零值 Model 兜底）。
+func (m Model) panelLinesSlow(w, h int, title string, focused bool, body []string) []string {
 	border := m.styles.Border
 	titleStyle := m.styles.Text
 	if focused {
 		border = m.styles.FocusBorder
 		titleStyle = m.styles.AccentBold
 	}
-	if w < 2 || h < 2 {
-		return padRight(body, w)
-	}
 	innerW := w - 2
 	innerH := h - 2
+	blank := strings.Repeat(" ", innerW)
 
-	lines := make([]string, 0, h)
-	lines = append(lines, m.topBorder(border, titleStyle, innerW, title))
-	bodyLines := strings.Split(body, "\n")
+	out := make([]string, 0, h)
+	out = append(out, m.topBorder(border, titleStyle, innerW, title))
 	for i := 0; i < innerH; i++ {
-		var line string
-		if i < len(bodyLines) {
-			line = padRight(bodyLines[i], innerW)
-		} else {
-			line = strings.Repeat(" ", innerW)
+		line := blank
+		if i < len(body) && body[i] != "" {
+			line = padRight(body[i], innerW)
 		}
-		lines = append(lines, border.Render("│")+line+border.Render("│"))
+		out = append(out, border.Render("│")+line+border.Render("│"))
 	}
-	lines = append(lines, border.Render("╰")+border.Render(strings.Repeat("─", innerW))+border.Render("╯"))
-	return strings.Join(lines, "\n")
+	out = append(out, border.Render("╰")+border.Render(strings.Repeat("─", innerW))+border.Render("╯"))
+	return out
 }
 
 func (m Model) topBorder(border, titleStyle lipgloss.Style, innerW int, title string) string {
@@ -1010,7 +1057,7 @@ func padRight(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	sw := lipgloss.Width(s)
+	sw := displayWidth(s)
 	if sw > width {
 		return ansi.Truncate(s, width, "…")
 	}
@@ -1021,18 +1068,20 @@ func truncateText(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	if lipgloss.Width(s) <= width {
+	if displayWidth(s) <= width {
 		return s
 	}
 	return ansi.Truncate(s, width, "…")
 }
 
-// placeLines 把若干行放进固定宽高区域，返回恰好 h 行、每行 w 列的文本。
-func placeLines(lines []string, w, h int, center bool) string {
+// placeLinesSlice 把若干行放进固定宽高区域，返回恰好 h 行、每行 w 列的文本。
+// 空白行共用同一份空格串，避免逐行分配。
+func placeLinesSlice(lines []string, w, h int, center bool) []string {
 	if w <= 0 || h <= 0 {
-		return ""
+		return nil
 	}
-	out := make([]string, 0, h)
+	blank := strings.Repeat(" ", w)
+	out := make([]string, h)
 	top := 0
 	if center {
 		top = (h - len(lines)) / 2
@@ -1041,26 +1090,33 @@ func placeLines(lines []string, w, h int, center bool) string {
 		}
 	}
 	for i := 0; i < top; i++ {
-		out = append(out, strings.Repeat(" ", w))
+		out[i] = blank
 	}
+	i := top
 	for _, line := range lines {
-		if len(out) >= h {
+		if i >= h {
 			break
 		}
 		if center {
-			out = append(out, centerText(line, w))
+			out[i] = centerText(line, w)
 		} else {
-			out = append(out, padRight(line, w))
+			out[i] = padRight(line, w)
 		}
+		i++
 	}
-	for len(out) < h {
-		out = append(out, strings.Repeat(" ", w))
+	for ; i < h; i++ {
+		out[i] = blank
 	}
-	return strings.Join(out, "\n")
+	return out
+}
+
+// placeLines 是 placeLinesSlice 的字符串形式，供整屏场景使用。
+func placeLines(lines []string, w, h int, center bool) string {
+	return strings.Join(placeLinesSlice(lines, w, h, center), "\n")
 }
 
 func centerText(s string, w int) string {
-	sw := lipgloss.Width(s)
+	sw := displayWidth(s)
 	if sw >= w {
 		return truncateText(s, w)
 	}
@@ -1105,4 +1161,14 @@ func clampInt(v, lo, hi int) int {
 	return v
 }
 
-func width(s string) int { return lipgloss.Width(s) }
+func width(s string) int { return displayWidth(s) }
+
+// displayWidth 对纯可打印 ASCII 直接取字节数，避免每帧走 uniseg 逐字素测宽。
+func displayWidth(s string) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return lipgloss.Width(s)
+		}
+	}
+	return len(s)
+}

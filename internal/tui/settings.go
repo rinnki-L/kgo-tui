@@ -261,6 +261,7 @@ func themeModeSetting(mode theme.Mode) string {
 func (m *Model) applyThemeMode(mode theme.Mode) {
 	m.theme = theme.ForMode(mode)
 	m.styles = m.theme.Styles()
+	m.ui = newRenderKit(m.theme, m.styles)
 }
 
 // settingsQualityIndex 返回当前音质在 128/320/FLAC 中的下标。
@@ -489,21 +490,21 @@ func (m Model) settingsLines(innerW, innerH int) []string {
 		line := marker + label + " " + fit(rows[i][2], valueW)
 		line = fit(line, innerW)
 		if i == m.settingsCursor {
-			lines = append(lines, m.styles.Selection.Render(line))
+			lines = append(lines, m.ui.Selection(line))
 		} else if i == settingsVersionRow {
-			lines = append(lines, m.styles.Muted.Render(line))
+			lines = append(lines, m.ui.Muted(line))
 		} else {
-			lines = append(lines, m.styles.Text.Render(line))
+			lines = append(lines, m.ui.Text(line))
 		}
 	}
 	if innerH > settingsRows+1 {
-		lines = append(lines, m.styles.Faint.Render(fit("", innerW)))
+		lines = append(lines, m.ui.Faint(fit("", innerW)))
 	}
 	for _, note := range settingsNotes(m) {
 		if len(lines) >= innerH {
 			break
 		}
-		lines = append(lines, m.styles.Muted.Render(fit(note, innerW)))
+		lines = append(lines, m.ui.Muted(fit(note, innerW)))
 	}
 	return lines
 }

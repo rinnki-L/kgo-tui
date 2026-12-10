@@ -90,43 +90,43 @@ func (m Model) clampExploreSelection(innerH int) {
 func (m Model) exploreHeaderLines(innerW int) []string {
 	lines := []string{m.explorePills(innerW)}
 	if m.auth == authLoggedOut {
-		lines = append(lines, m.styles.Warning.Render(fit("未登录 · 可浏览公开内容 · F5 扫码登录 · 8 账号页", innerW)))
+		lines = append(lines, m.ui.Warning(fit("未登录 · 可浏览公开内容 · F5 扫码登录 · 8 账号页", innerW)))
 	}
 	if m.api == nil {
-		return append(lines, m.styles.Warning.Render(fit("数据服务未接入 · 当前没有可用的在线数据，不做假数据", innerW)))
+		return append(lines, m.ui.Warning(fit("数据服务未接入 · 当前没有可用的在线数据，不做假数据", innerW)))
 	}
 	if _, ok := m.api.(exploreDataAPI); !ok {
-		return append(lines, m.styles.Warning.Render(fit("当前数据源未接入探索发现 · 1–8 切页", innerW)))
+		return append(lines, m.ui.Warning(fit("当前数据源未接入探索发现 · 1–8 切页", innerW)))
 	}
 	s := m.explore
 	switch s.section {
 	case exploreCards:
 		switch {
 		case s.cardsLoading && len(s.cards) == 0:
-			lines = append(lines, m.styles.Muted.Render(fit("正在加载推荐卡片…", innerW)))
+			lines = append(lines, m.ui.Muted(fit("正在加载推荐卡片…", innerW)))
 		case s.cardsErr != nil:
-			lines = append(lines, m.styles.Error.Render(fit("推荐卡片加载失败："+errReason(s.cardsErr)+" · 按 r 重试", innerW)))
+			lines = append(lines, m.ui.Error(fit("推荐卡片加载失败："+errReason(s.cardsErr)+" · 按 r 重试", innerW)))
 		case len(s.cards) == 0:
-			lines = append(lines, m.styles.Muted.Render(fit("暂无推荐卡片 · 按 r 刷新 · Tab 看歌单广场", innerW)))
+			lines = append(lines, m.ui.Muted(fit("暂无推荐卡片 · 按 r 刷新 · Tab 看歌单广场", innerW)))
 		}
 	case explorePlaylists:
 		lines = append(lines, m.exploreTagBar(innerW))
 		switch {
 		case s.playlistsLoading && len(s.playlists) == 0:
-			lines = append(lines, m.styles.Muted.Render(fit("正在加载歌单…", innerW)))
+			lines = append(lines, m.ui.Muted(fit("正在加载歌单…", innerW)))
 		case s.playlistsErr != nil:
-			lines = append(lines, m.styles.Error.Render(fit("歌单加载失败："+errReason(s.playlistsErr)+" · 按 r 重试", innerW)))
+			lines = append(lines, m.ui.Error(fit("歌单加载失败："+errReason(s.playlistsErr)+" · 按 r 重试", innerW)))
 		case len(s.playlists) == 0:
-			lines = append(lines, m.styles.Muted.Render(fit("该分类暂无歌单 · ←/→ 换分类 · r 刷新", innerW)))
+			lines = append(lines, m.ui.Muted(fit("该分类暂无歌单 · ←/→ 换分类 · r 刷新", innerW)))
 		}
 	case exploreCharts:
 		switch {
 		case s.chartsLoading && len(s.charts) == 0:
-			lines = append(lines, m.styles.Muted.Render(fit("正在加载榜单…", innerW)))
+			lines = append(lines, m.ui.Muted(fit("正在加载榜单…", innerW)))
 		case s.chartsErr != nil:
-			lines = append(lines, m.styles.Error.Render(fit("榜单加载失败："+errReason(s.chartsErr)+" · 按 r 重试", innerW)))
+			lines = append(lines, m.ui.Error(fit("榜单加载失败："+errReason(s.chartsErr)+" · 按 r 重试", innerW)))
 		case len(s.charts) == 0:
-			lines = append(lines, m.styles.Muted.Render(fit("暂无榜单 · 按 r 刷新 · Tab 回综合", innerW)))
+			lines = append(lines, m.ui.Muted(fit("暂无榜单 · 按 r 刷新 · Tab 回综合", innerW)))
 		}
 	}
 	return lines
@@ -138,9 +138,9 @@ func (m Model) explorePills(innerW int) string {
 	for i, label := range labels {
 		text := " " + label + " "
 		if exploreSection(i) == m.explore.section {
-			parts = append(parts, m.styles.AccentBold.Render(text))
+			parts = append(parts, m.ui.AccentBold(text))
 		} else {
-			parts = append(parts, m.styles.Muted.Render(text))
+			parts = append(parts, m.ui.Muted(text))
 		}
 	}
 	return fit(strings.Join(parts, "│"), innerW)
@@ -149,12 +149,12 @@ func (m Model) explorePills(innerW int) string {
 func (m Model) exploreTagBar(innerW int) string {
 	if len(m.explore.tags) == 0 {
 		if m.explore.tagsLoading {
-			return m.styles.Faint.Render(fit("分类加载中…", innerW))
+			return m.ui.Faint(fit("分类加载中…", innerW))
 		}
 		if m.explore.tagsErr != nil {
-			return m.styles.Error.Render(fit("分类加载失败："+errReason(m.explore.tagsErr)+" · 显示推荐歌单 · r 重试", innerW))
+			return m.ui.Error(fit("分类加载失败："+errReason(m.explore.tagsErr)+" · 显示推荐歌单 · r 重试", innerW))
 		}
-		return m.styles.Faint.Render(fit("暂无分类 · 显示推荐歌单 · r 重试", innerW))
+		return m.ui.Faint(fit("暂无分类 · 显示推荐歌单 · r 重试", innerW))
 	}
 	var parts []string
 	for i, tag := range m.explore.tags {
@@ -164,9 +164,9 @@ func (m Model) exploreTagBar(innerW int) string {
 			if m.explore.tagFocus {
 				mark = "▸"
 			}
-			parts = append(parts, m.styles.AccentBold.Render(mark+label))
+			parts = append(parts, m.ui.AccentBold(mark+label))
 		} else {
-			parts = append(parts, m.styles.Muted.Render(" "+label))
+			parts = append(parts, m.ui.Muted(" "+label))
 		}
 	}
 	line := "分类 " + strings.Join(parts, " · ")
@@ -242,7 +242,7 @@ func (m Model) exploreCardLines(idx, w int, selected bool) []string {
 	for i, line := range lines {
 		lines[i] = fit(line, w)
 		if selected {
-			lines[i] = m.styles.Selection.Render(lines[i])
+			lines[i] = m.ui.Selection(lines[i])
 		}
 	}
 	return lines
@@ -378,8 +378,8 @@ func (m Model) secondaryHeader(innerW int) []string {
 			update = "实时更新"
 		}
 		return []string{
-			m.styles.AccentBold.Render(fit("  ♛ "+ch.Name+" · "+group, innerW)),
-			m.styles.Muted.Render(fit(fmt.Sprintf("  %d 首 · %s · Enter 播放 · Esc 返回榜单列表", ch.SongCount, update), innerW)),
+			m.ui.AccentBold(fit("  ♛ "+ch.Name+" · "+group, innerW)),
+			m.ui.Muted(fit(fmt.Sprintf("  %d 首 · %s · Enter 播放 · Esc 返回榜单列表", ch.SongCount, update), innerW)),
 		}
 	case subArtist:
 		a := m.artistPage.artist
@@ -396,8 +396,8 @@ func (m Model) secondaryHeader(innerW int) []string {
 			tab = "专辑"
 		}
 		return []string{
-			m.styles.AccentBold.Render(fit(fmt.Sprintf("  ♪ %s · %s · 粉丝 %d", name, identity, a.FansCount), innerW)),
-			m.styles.Muted.Render(fit(fmt.Sprintf("  [%s] %s · Tab 切换 · s 排序 · Enter 播放/打开", tab, artistSortLabel(m.artistPage.sort)), innerW)),
+			m.ui.AccentBold(fit(fmt.Sprintf("  ♪ %s · %s · 粉丝 %d", name, identity, a.FansCount), innerW)),
+			m.ui.Muted(fit(fmt.Sprintf("  [%s] %s · Tab 切换 · s 排序 · Enter 播放/打开", tab, artistSortLabel(m.artistPage.sort)), innerW)),
 		}
 	case subAlbum:
 		al := m.albumPage.album
@@ -407,8 +407,8 @@ func (m Model) secondaryHeader(innerW int) []string {
 			meta = "专辑"
 		}
 		return []string{
-			m.styles.AccentBold.Render(fit("  ♪ "+al.Name+" — "+artists, innerW)),
-			m.styles.Muted.Render(fit("  "+meta+" · Enter 播放 · Esc 返回", innerW)),
+			m.ui.AccentBold(fit("  ♪ "+al.Name+" — "+artists, innerW)),
+			m.ui.Muted(fit("  "+meta+" · Enter 播放 · Esc 返回", innerW)),
 		}
 	}
 	return nil
@@ -449,7 +449,7 @@ func (m Model) artistAlbumRows(innerW, innerH int) []string {
 	nameW := max(8, innerW-18)
 	if !compact && avail > 0 {
 		header := "   " + " # " + fit("专辑", nameW) + " 发行日期"
-		lines = append(lines, m.styles.Muted.Render(fit(header, innerW)))
+		lines = append(lines, m.ui.Muted(fit(header, innerW)))
 		avail--
 	}
 	rowH := 1
@@ -473,18 +473,18 @@ func (m Model) artistAlbumRows(innerW, innerH int) []string {
 			line1 := fit(lead+fit(al.Name, max(1, innerW-lipglossWidth(lead))), innerW)
 			line2 := fit(strings.Repeat(" ", lipglossWidth(lead))+fit(strings.Join(al.Artists, " / ")+" · "+fallback(al.PublishDate, "日期未知"), max(1, innerW-lipglossWidth(lead))), innerW)
 			if selected {
-				lines = append(lines, m.styles.Selection.Render(line1), m.styles.Selection.Render(line2))
+				lines = append(lines, m.ui.Selection(line1), m.ui.Selection(line2))
 			} else {
-				lines = append(lines, m.styles.Text.Render(line1), m.styles.Muted.Render(line2))
+				lines = append(lines, m.ui.Text(line1), m.ui.Muted(line2))
 			}
 			continue
 		}
 		plain := fit(marker+fmt.Sprintf("%2d ", idx+1)+fit(al.Name, nameW)+" "+fit(fallback(al.PublishDate, "—"), 10), innerW)
 		if selected {
-			lines = append(lines, m.styles.Selection.Render(plain))
+			lines = append(lines, m.ui.Selection(plain))
 		} else {
-			lines = append(lines, m.styles.Text.Render(marker+fmt.Sprintf("%2d ", idx+1)+fit(al.Name, nameW))+
-				m.styles.Muted.Render(" "+fit(fallback(al.PublishDate, "—"), 10)))
+			lines = append(lines, m.ui.Text(marker+fmt.Sprintf("%2d ", idx+1)+fit(al.Name, nameW))+
+				m.ui.Muted(" "+fit(fallback(al.PublishDate, "—"), 10)))
 		}
 	}
 	return lines

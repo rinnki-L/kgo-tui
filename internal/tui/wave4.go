@@ -145,10 +145,10 @@ func lyricDisplayText(line kugou.LyricLine, mode lyricMode, pos time.Duration) s
 func (m Model) renderLyricLine(line kugou.LyricLine, pos time.Duration, current bool) string {
 	text := lyricDisplayText(line, m.lyric.mode, pos)
 	if !current {
-		return m.styles.Faint.Render(text)
+		return m.ui.Faint(text)
 	}
 	if len(line.Words) == 0 {
-		return m.styles.AccentBold.Render(text)
+		return m.ui.AccentBold(text)
 	}
 	sung := m.styles.AccentBold
 	currentWord := m.styles.AccentBold
@@ -165,7 +165,7 @@ func (m Model) renderLyricLine(line kugou.LyricLine, pos time.Duration, current 
 		}
 	}
 	if b.Len() == 0 {
-		return m.styles.AccentBold.Render(text)
+		return m.ui.AccentBold(text)
 	}
 	return b.String()
 }
@@ -177,16 +177,16 @@ func (m Model) lyricLoadingLines(width int, n int) []string {
 	var lines []string
 	switch {
 	case m.lyric.loading:
-		lines = []string{m.styles.Muted.Render("歌词加载中…")}
+		lines = []string{m.ui.Muted("歌词加载中…")}
 	case m.lyric.err != nil:
 		lines = []string{
-			m.styles.Error.Render("歌词加载失败：" + errReason(m.lyric.err)),
-			m.styles.Faint.Render("按 r 重试 · 无歌词时仍可播放"),
+			m.ui.Error("歌词加载失败：" + errReason(m.lyric.err)),
+			m.ui.Faint("按 r 重试 · 无歌词时仍可播放"),
 		}
 	case len(m.lyric.lines) == 0:
 		lines = []string{
-			m.styles.Muted.Render("暂无歌词"),
-			m.styles.Faint.Render("可按 r 重试 · 纯音乐也正常"),
+			m.ui.Muted("暂无歌词"),
+			m.ui.Faint("可按 r 重试 · 纯音乐也正常"),
 		}
 	}
 	if len(lines) == 0 {
@@ -239,7 +239,7 @@ func (m Model) immersiveLyricLines(n int, pos time.Duration) []string {
 		if i == idx {
 			out = append(out, m.renderLyricLine(line, pos, true))
 		} else {
-			out = append(out, m.styles.Faint.Render(truncateText(lyricDisplayText(line, m.lyric.mode, pos), max(1, m.width-4))))
+			out = append(out, m.ui.Faint(truncateText(lyricDisplayText(line, m.lyric.mode, pos), max(1, m.width-4))))
 		}
 	}
 	for len(out) < n {
@@ -506,8 +506,8 @@ func (m Model) immersiveScene() immersiveScene {
 	}
 
 	sc.lines = []string{
-		m.styles.AccentBold.Render(fit(title, max(1, w-4))),
-		m.styles.Muted.Render(fit(artist, max(1, w-4))),
+		m.ui.AccentBold(fit(title, max(1, w-4))),
+		m.ui.Muted(fit(artist, max(1, w-4))),
 		"",
 	}
 
@@ -537,7 +537,7 @@ func (m Model) immersiveScene() immersiveScene {
 
 	values := spectrumValues(m.playback)
 	if bar := drawSpectrum(w-4, values); bar != "" {
-		sc.lines = append(sc.lines, m.styles.Accent.Render(bar))
+		sc.lines = append(sc.lines, m.ui.Accent(bar))
 		sc.lines = append(sc.lines, "")
 	}
 
@@ -561,7 +561,7 @@ func (m Model) immersiveScene() immersiveScene {
 	playPrefix := "⏮ b    "
 	controls := playPrefix + icon + " Space    n ⏭    ←/→ 快进 · +/- 音量 · l 歌词 · i/Esc/q 退出"
 	controlsIdx := len(sc.lines)
-	sc.lines = append(sc.lines, m.styles.Muted.Render(controls))
+	sc.lines = append(sc.lines, m.ui.Muted(controls))
 
 	top := (h - len(sc.lines)) / 2
 	if top < 0 {
