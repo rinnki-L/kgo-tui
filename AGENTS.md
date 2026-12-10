@@ -14,7 +14,6 @@
 | `docs/features.md` | 页面范围、用户流程、每页功能、v1/phase 2、验收标准 |
 | `docs/ui-ux.md` | 四区布局、视觉 token、组件、焦点、键位、鼠标、帧节奏 |
 | `docs/kugou-api.md` | 概念版 lite 配置、签名、设备身份、登录、端点清单、KRC |
-| `kamusic-tui-源码通读.md` | 仅作背景资料。它是 C# KaMusic TUI 的通读，噪声多；**不要当当前规格，也不要照搬实现** |
 
 写 UI 前读 `ui-ux.md`，写功能前读 `features.md`，写数据层前读 `kugou-api.md`，动架构前读 `architecture.md`。
 
@@ -77,5 +76,5 @@ go vet ./... && gofmt -l .    # 提交前检查
 
 - `docs/` 是当前实现的规格来源；行为变化时同步改对应文档，不要只改代码。
 - UI/布局/键位变化 → `docs/ui-ux.md`；功能与范围变化 → `docs/features.md`；接口/并发/缓存变化 → `docs/architecture.md`；端点/签名/字段变化 → `docs/kugou-api.md`。
-- 不要把《源码通读》里的 C# 类名、`%APPDATA%`、BASS、本地 `kugou-player.db`、Windows DPAPI 等噪声带进 Go 实现。
+- 不要把 C# 桌面生态的类名、`%APPDATA%`、BASS、本地 `kugou-player.db`、Windows DPAPI 等噪声带进 Go 实现；`docs/` 才是当前规格。
 - 端点和参数以 `docs/kugou-api.md` 为准；不确定的标“待验证”，不要猜。
