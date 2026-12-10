@@ -12,7 +12,7 @@
 
 ## M1 已实现（落地状态）
 
-截至 HEAD `7faa68e`，MPRIS 的 M1 已落地并随 `cmd` 装配进入主二进制。下面只记录**实际落地、已知偏差、未接线项与下一步**；评估过程、库选型与体积取舍仍见 §1–§11。
+MPRIS 的 M1 已落地并随 `cmd` 装配进入主二进制；`d2b4fb4` 完成 TUI `DesktopPort` 接线。下面只记录**实际落地、已知偏差、仍未做项与下一步**；评估过程、库选型与体积取舍仍见 §1–§11。
 
 **实际落地**
 
@@ -28,14 +28,15 @@
 - `Stop` 用「暂停 + `Seek(0)`」近似，上报暂停态而不是 `Stopped`。
 - 属性接口为手写实现（未用 `prop`/`introspect` 子包）：`Position` 每次必须直接读注入的 `Playback.Position()` 实时值，不能读滞后快照。
 
-**未接线项（等待 TUI `DesktopPort`）**
+**DesktopPort 已接线（`d2b4fb4`）**
 
-- `Next` / `Previous` / `SetShuffle` / `Quit`：当前只记录一次说明后忽略（`warnUnhandled`），不伪造行为；接线前不声称这些动作可用。
-- 曲目元数据：`desktop` 侧的映射与测试已实现，但 `cmd` 的快照轮询只填状态/位置/时长/音量，标题/歌手/专辑等待 TUI `DesktopPort` 注入。
+- `Next` / `Previous` / `SetShuffle` / `Quit` 已改为经 `program.Send` 进入 TUI 主循环，复用键盘同一套播放/队列路径；不再只记录说明。
+- 曲目元数据由 TUI `DesktopPort.Publish` 发布，标题/歌手/专辑、`CanNext`/`CanPrev`/`CanSeek` 与 `SeekSeq` 均随快照更新；`cmd` 临时 seek 序号被 TUI 的显式 seek 记录取代。
+- 私有总线测试 `TestDesktopNextPrevThroughPrivateBus` 覆盖队列实际前进/后退。
 
 **下一步**
 
-- TUI `DesktopPort` 接线（§8.2）：补齐队列动作、曲目元数据与 TUI 侧 `SeekSeq`，替换 `cmd` 临时维护的 seek 序号。
+- 真机验证 KDE/GNOME/蓝牙 AVRCP 的媒体键与元数据展示（D-Bus 集成测试只覆盖私有总线）。
 - M2：桌面通知（切歌 / 播放失败，见 §5）已于 `b4a80ca` 落地，见「M2 已实现」小节。
 - M3：版本检查（见 §7.2），需先有 Release；`buildVersion` 已可由 ldflags 注入，但检查逻辑尚未实现。
 
@@ -54,7 +55,7 @@
 
 **限制 / 未接线项**
 
-- **切歌通知暂不触发**：触发点已接在曲目快照 `Publish`（TUI `DesktopPort.Publish` → `desktopRuntime.Publish` → `rememberTrack`），但 TUI 尚未调用 `Publish`，因此当前实际只会弹出「播放失败」通知；等 TUI `DesktopPort` 接线（§8.2）后切歌通知才会生效。
+- **切歌通知已生效（默认关闭）**：触发点在曲目快照 `Publish`（TUI `DesktopPort.Publish` → `desktopRuntime.Publish` → `rememberTrack`）；`DesktopPort` 已接线（`d2b4fb4`），把 `notify_track_change` 设为 `true` 后，进入 Playing 且曲目 ID 变化时发通知。
 - 去重粒度是「同摘要 5 秒」，与 §5.3 的初步建议不同；若真机上觉得吵或漏报，再按实际体验调整。
 - 托盘、自更新 / 版本检查仍未实现（见 §6、§7），不属于 M2。
 
@@ -69,7 +70,7 @@
 | --- | --- | --- | --- |
 | MPRIS（D-Bus） | **做** | Linux 桌面媒体控制的事实标准；纯 Go 可实现，无 cgo；无 D-Bus 时静默降级 | M1 |
 | 系统媒体键 | **只做 MPRIS，不直接抓键** | KDE/GNOME/蓝牙 AVRCP 都消费 MPRIS；直接抓键要 X11 或 Wayland portal，破坏终端边界 | M1 随 MPRIS 获得，不单独做 |
-| 桌面通知 | **M2 已实现** | 只做「切歌 / 播放失败」两类，默认切歌关、错误开，可整体关闭；D-Bus 直连，不调 `notify-send`（切歌通知待 TUI `Publish` 接线） | M2 |
+| 桌面通知 | **M2 已实现** | 只做「切歌 / 播放失败」两类，默认切歌关、错误开，可整体关闭；D-Bus 直连，不调 `notify-send`；`DesktopPort` 接线后切歌通知可用 | M2 |
 | 托盘 | **不做** | 终端应用没有可恢复的 GUI 窗口；图标/DesktopEntry/生命周期成本高，tmux/systemd 是更好的常驻方案 | 不排期 |
 | 自动更新（自替换二进制） | **不做** | 包管理器所有权、签名信任与回滚风险远大于收益 | 不排期 |
 | 版本检查（只提示新版） | **条件做** | 无副作用，但仓库当前没有发布产物，需先有 Release | M3 |
@@ -311,7 +312,7 @@ KDE 媒体键、GNOME 顶栏、蓝牙耳机 AVRCP（经 `mpris-proxy`）都消�
 - 通知调用在 desktop goroutine 内异步执行，2s context 超时；首次失败（服务不存在/权限拒绝）后本进程内禁用，只记一次 debug 日志，不打扰用户。
 - 无 D-Bus 会话（SSH、纯 TTY）时完全跳过。
 
-> **实现偏差（`b4a80ca`，细节见「M2 已实现」）**：实际去重为「同摘要 5 秒」并复用 `replaces_id`，未实现 500–750ms 合并与错误 30 秒去重；默认值与上述建议一致，但开关落在 `desktop.json` 的 `enable_notifications` / `notify_track_change`，没有设置界面。切歌触发点已接在快照 `Publish`，但 TUI 尚未调用 `Publish`，故暂不触发。
+> **实现偏差（`b4a80ca`，细节见「M2 已实现」）**：实际去重为「同摘要 5 秒」并复用 `replaces_id`，未实现 500–750ms 合并与错误 30 秒去重；默认值与上述建议一致，但开关落在 `desktop.json` 的 `enable_notifications` / `notify_track_change`，没有设置界面。切歌触发点接在快照 `Publish`，`d2b4fb4` 后 TUI 已调用，开关开启时生效。
 
 ### 5.4 库与测试
 
@@ -606,7 +607,7 @@ func WithAddress(addr string) Option
 | M1b | MPRIS Root + Player 属性（只读）、总线名与多实例、`prop`/`introspect` | M1a | `gdbus introspect` 属性类型正确；`playerctl metadata/status/position` 可读 |
 | M1c | MPRIS 动作（Play/Pause/PlayPause/Next/Prev/Seek/SetPosition/Volume/Shuffle/Quit） | M1b | 桌面媒体键与 `playerctl` 控制生效；`Update` 无阻塞；race 通过 |
 | M1d | `Seeked`、`PropertiesChanged`、`Metadata`、`PlaybackStatus` 同步 | M1c | seek 后客户端收到 `Seeked`；曲目切换元数据更新；位置不发信号 |
-| M2（已实现 `b4a80ca`） | 通知（切歌/错误、开关、去重、假服务测试）；切歌通知待 TUI `Publish` 接线 | M1a | 假服务断言通过；无通知服务时静默 |
+| M2（已实现 `b4a80ca`） | 通知（切歌/错误、开关、去重、假服务测试）；切歌通知已随 `d2b4fb4` 接线 | M1a | 假服务断言通过；无通知服务时静默 |
 | M3 | 版本检查（需先有 Release 与可注入版本号） | 发布流程 | 单测覆盖缓存/限流/失败；仅提示 |
 | M4（条件） | 封面 `artUrl` 落盘、严格 `Stop` 状态、托盘 | 用户需求 | 单独评估，不在 M1–M3 内 |
 

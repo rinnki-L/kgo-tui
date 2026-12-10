@@ -43,7 +43,7 @@ kgo-tui-<version>-linux-amd64.tar.gz
 
 ## 3. Arch Linux / AUR 建议
 
-这里只给 PKGBUILD 结构建议，**未向 AUR 提交，也未验证包名可用性**。仓库内提供可直接参考的模板 [`packaging/PKGBUILD`](../packaging/PKGBUILD)（同样是模板，不是已发布配方）。
+这里只给 PKGBUILD 结构建议，**未向 AUR 提交，也未验证包名可用性**。仓库内提供可直接参考的模板 [`packaging/PKGBUILD`](../packaging/PKGBUILD)（同样是模板，不是已发布配方）；模板已含 `build()` / `check()` / `package()`，并安装 LICENSE、README 与本文件。
 
 - 包名：模板选 `kgo-tui`（发布 tarball 版），而非 `kgo-tui-git`（VCS 版）。原因：仓库尚无 Release/tag，模板的 `pkgver` 与 tarball URL 均为占位、`sha256sums=('SKIP')`，发布前必须改成真实 sha256；这套流程只适用于发布 tarball。若改做 `-git` 包，可把 `source` 换成 `git+https://github.com/rinnki-L/kgo-tui.git` 并长期保留 SKIP（VCS 源惯例）。
 - 依赖：`depends=('alsa-lib')`；`optdepends=('pipewire-pulse: PipeWire 下的 PulseAudio 兼容' 'libpulse: PulseAudio 后端')`。
