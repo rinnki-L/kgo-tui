@@ -53,7 +53,7 @@ Cookie 以对象形式在模块间传递，来源是请求 Cookie、query/body �
 |---|---|---|
 | `android`（默认） | 绝大多数网关端点 | 参数按 key 排序，拼 `k=v` 后接请求体字符串，前后夹盐，MD5 小写 hex；对象值先 `JSON.stringify` |
 | `web` | 二维码、H5 登录 | 参数串按**整串**排序（先拼 `k=v` 再 sort），POST body 拼进签名 |
-| `register` | `register_dev` | 只取参数**值**排序，前后夹固定盐 |
+| `register`（上游登记类型，kgo-tui 未用） | `register_dev` | 只取参数**值**排序，前后夹固定盐；当前实现改用 `android`，见下 |
 | `cloudlist` | 云歌单加密协议 | 见 §3.4 |
 
 要点：
@@ -63,6 +63,7 @@ Cookie 以对象形式在模块间传递，来源是请求 Cookie、query/body �
 - `encryptKey: true` 会在签名前先算 `key = signKey(hash, mid, userid, appid)`（lite/标准版盐不同），再对含 `key` 的参数整体签名。
 - 上游代码判断的字段名是 `notSignature`；`module/song_url.js`、`module/search_lyric.js` 传的是 `notSign`，字段名不匹配，所以这两个请求**实际仍会签名**。移植时不要“修正”这个行为。
 - `cloudlist` 在 `createCloudRequest` 内完成，不走普通签名。
+- `register_dev` 在 kgo-tui 中**实际使用 `android` 签名**（`internal/kugou/device_register.go:RegisterDevice` 的 `Sign: SignAndroid`），请求体为 AES 密文。上游另有 `register` 类型；是否应改用该类型，以抓包/上游实现为准，**register 类型待验证**。
 
 ### 3.3 响应 envelope
 
@@ -106,6 +107,7 @@ kgo-tui 持久化：GUID/DEV/MAC/WEBGL/dfid 写入 `~/.config/kgo-tui/device.jso
 3. 轮询 `GET https://login-user.kugou.com/v2/get_userinfo_qrcode`（上游路由 `/login/qr/check`）：`plat=4`、`appid=3116`（标准版 1005）、`srcappid=2919`、`qrcode=<key>`、`dev=<KUGOU_API_DEV>`，web 签名。状态机：`0` 过期、`1` 待扫码、`2` 已扫码待确认、`4` 授权成功。
 4. `status=4` 时响应 `data.token`/`data.userid`；上游同时把这俩写入 Set-Cookie。Go 侧直接读 body，保存会话。
 5. 轮询间隔 1.5–2 秒，`0` 立即停止并提示重新生成；网络错误退避，但不能无限重试。整个流程是只读，允许自动重试轮询，**不要自动重试登录提交**。
+6. 二维码本地有效期按 **2 分钟** 处理（`internal/kugou/client_auth.go:qrTTL`）；key 响应未返回服务端过期时间，该 TTL 是 H5 登录页约定，**待验证**。
 
 `login/qr/authorize`（`/v2/scan` → `/v2/authorize`）是“已登录设备给新设备授权”，不是本机登录必需，可 phase 2。
 
@@ -142,7 +144,7 @@ kgo-tui 持久化：GUID/DEV/MAC/WEBGL/dfid 写入 `~/.config/kgo-tui/device.jso
 | 推荐·FM 推荐池 | POST | `gateway/v1/rcmd_list`（`fm.service.kugou.com`） | `appid/clientver/mid/key`、`rcmdsongcount=1` | 免登录 | `data` | 备用入口 |
 | 探索·首页刷歌 | POST | `papi.kugou.com/homediscoverrec/v1/client/home_discover_rec` | body `support=only_song`、`pagesize`、`today_play_num`、`recall_type`；query `module_key,module_id=1,platform=android,clientver=20809` | 免登录 | `data.items[]`（`item_id/item_type/song_info/extra`） | clientver 低于约 20489 会返回空列表 |
 | 探索·发现卡片 | POST | `gateway/card/v1/pxy/youth_recommend`（历史 `/listen`） | body `{requests:[...]}`；query `appid=3116,clientver=11621,dfid,mid,token,userid,signature` | 部分卡片需登录 | `data.responses[].body`（JSON 字符串）、`data.card_rank` | 每轮最多 3 张；概念版固定身份与盐 |
-| 搜索·歌曲 | GET | `gateway/v2/search/song`（`complexsearch.kugou.com`） | `keyword`、`page`、`pagesize=30`、`platform=AndroidFilter`、`iscorrection=1`、`clientver=201` | 免登录 | `data.lists[].FileHash/SongName/SingerName/AlbumID/MixSongID/Privilege/PayType/trans_param`、`data.total` | 响应字段为大写；`tag=em` 返回高亮 |
+| 搜索·歌曲 | GET | `gateway/v2/search/song`（`complexsearch.kugou.com`） | `keyword`、`page`、`pagesize=30`、`platform=AndroidFilter`、`iscorrection=1`、`clientver=201` | 免登录 | `data.lists[].FileHash/SongName/SingerName/AlbumID/MixSongID/Privilege/PayType/trans_param`、`data.total` | 响应字段为大写；`tag=em` 返回高亮；`total` 缺失时按本页是否满页推断 `hasMore`；`MixSongID` 同时作为取链 `album_audio_id` 与 `MixID`（`internal/kugou/client_content.go:Search`） |
 | 搜索·专辑 | GET | `gateway/v1/search/album`（`complexsearch.kugou.com`） | `keyword`、`page`、`pagesize=20`、`category=1`、`sorttype`、`clientver=201` | 免登录 | `data.lists[].albumid/albumname/singer/singerid/songcount` | sorttype 1=最新 |
 | 搜索·歌手 | GET | `gateway/v1/search/author`（`complexsearch.kugou.com`） | `keyword`、`page`、`pagesize=30`、`albumhide=0`、`nocollect=0` | 免登录 | `data.lists[].AuthorId/AuthorName/Avatar/FansNum` | 该分支不强制 clientver=201 |
 | 搜索·歌单 | GET | `gateway/v1/search/special`（`complexsearch.kugou.com`） | 同上（`type=special`） | 免登录 | `data.lists[].specialid/gid/specialname/collect_count` | `global_collection_id` 需另行构造/从推荐列表取 |
@@ -150,7 +152,7 @@ kgo-tui 持久化：GUID/DEV/MAC/WEBGL/dfid 写入 `~/.config/kgo-tui/device.jso
 | 搜索·热搜 | GET | `gateway/api/v3/search/hot_tab`（`msearch.kugou.com`） | `navid=1`、`plat=2` | 免登录 | `data.list[].name/keywords` | 空搜索页展示 |
 | 歌词·搜索 | GET | `lyrics.kugou.com/v1/search` | `hash` 或 `keywords`、`album_audio_id`、`duration`、`man=no` | 免登录 | 顶层 `candidates[].id/accesskey/krctype/transuid` | 无 `data` 包裹；`clearDefaultParams` |
 | 歌词·下载 | GET | `lyrics.kugou.com/download` | `ver=1`、`client=android`、`id`、`accesskey`、`fmt=krc/lrc`、`charset=utf8` | 免登录 | `content`（base64）、`contenttype`、`fmt` | `contenttype=0` 为 KRC；解码见 §7 |
-| 播放·取地址 | GET | `gateway/v5/url`（`trackercdn.kugou.com`） | `hash`、`album_id`、`album_audio_id`、`quality`、`free_part`、`pid=411`、`page_id=967177915`、`ppage_id`、`clientver=11430`、`version=11430`、`cmd=26` | 需 dfid；VIP 音质需登录 | `url[]`、`backupUrl`、`fileSize`、`extName`、`timeLength`、`bitRate`、`fileHead`、`priv_status` | `encryptKey` 生成 `key`；不缓存 URL |
+| 播放·取地址 | GET | `gateway/v5/url`（`trackercdn.kugou.com`） | `hash`、`album_id`、`album_audio_id`、`quality`、`free_part`、`IsFreePart=0`、`pid=411`、`page_id=967177915`、`ppage_id`、`clientver=11430`、`version=11430`、`cmd=26` | 需 dfid；VIP 音质需登录 | `url[]`、`backupUrl`、`fileSize`、`extName`、`timeLength`、`bitRate`、`fileHead`、`priv_status`、`hash_offset.end_byte` | `encryptKey` 生成 `key`；`free_part` 时按 `hash_offset.end_byte` 收窄 `Size`；`ExpiresAt` 由 URL 的 `ct` + 1h 推断（时长待实测）；不缓存 URL |
 | 播放·新版取地址 | POST | `gateway/v6/priv_url`（`tracker.kugou.com`） | `resource{album_audio_id,hash}`、`qualities[]`、`tracker_param.key/viptoken`、`vip` | 登录 + VIP | `data[]`（每个音质一项） | 上游警告：音频有加密，暂不可解 |
 | 播放·取 auth | GET | `gateway/v1/authorization`（`trackercdngz.kugou.com`） | `auth`、`module_id=51`、`album_audio_id`、`hash`、`clientver=11561` | 登录 | `data.auth`、`data.open_time` | `auth` 先由 `/user/verify` 取 |
 | 播放·auth 取链 | GET | `gateway/tracker/v5/url` | 同取地址 + `auth`、`open_time`、`need_ogg=1`、`module_id=51` | 登录 | 同取地址 | 概念版免费听/AI 场景；phase 2 |
@@ -195,12 +197,13 @@ v1 搜索只用 `song` + `special`；专辑、歌手、建议、热搜属于 pha
 
 ## 8. 播放 URL
 
+- lite 取链固定 `page_id=967177915`、`pid=411`、`ppage_id=356753938,823673182,967485191`，并带 `encryptKey`（`internal/kugou/client_content.go:SongURL`）；不要换成标准版值。
 - 音质参数：`128`、`320`、`flac`、`high`（无损）、`super`（DSD）、`viper_atmos`、`viper_clear`、`viper_tape`；魔法音质 `piano`、`acappella`、`subwoofer`、`ancient`、`surnay`、`dj`（上游会拼成 `magic_*`）。v1 只用 `128`/`320`/`flac`。
 - 扩展名不固定：`/v5/url` 的 `128` 实测可返回 mp3；带 `need_ogg=1` 的 auth 取链会返回 ogg。解码层按 `extName` 与实际字节判断，不要假设 mp3，也不要假设“概念版一定是 ogg”。
 - 成功响应（`status=1`）：`url`（lite 为数组）、`backupUrl`、`fileSize`、`extName`、`timeLength`、`bitRate`、`fileHead`、`priv_status`、`std_hash`/`std_hash_time`、`auth_through`。取第一个可连的 `url`，失败再试 `backupUrl`。
 - `status` 语义（上游 `docs/ERRORCODES.md`）：`2` = 需要处理（可能风控或购买），看 `fail_process`；`2 + errcode=20028` = 需人机验证；`3` = 禁止访问；`5` = 服务异常（`error` 细分）；`0` = 失败。VIP 歌曲未登录常见 `status=2`、`fail_process=["pkg","buy"]`。
-- 试听：`free_part=1`（`IsFreePart=1`）可能返回**片段 URL**（URL 路径含 `p_`，对应 `hash_offset` 的 60s/字节区间），但 `timeLength` 仍是整首长度；必须用 `fileSize`/`hash_offset` 判断，不能信 `timeLength`。
-- URL 时效：URL 路径带日期与 `ct` 时间戳，属于短期签名地址，通常小时级（具体时长待实测）。**不要持久化、不要跨会话复用**；播放失败/403 时重新取链。日志里去掉 query，只保留 host/path。
+- 试听：`free_part=1`（`IsFreePart=1`）可能返回**片段 URL**（URL 路径含 `p_`，对应 `hash_offset` 的 60s/字节区间），但 `timeLength` 仍是整首长度；必须用 `fileSize`/`hash_offset` 判断，不能信 `timeLength`。kgo-tui 当前固定发 `IsFreePart=0`，并在响应带 `hash_offset.end_byte` 时用它收窄 `AudioSource.Size`（`internal/kugou/client_content.go:SongURL`）。
+- URL 时效：URL 路径带日期与 `ct` 时间戳，属于短期签名地址，通常小时级（具体时长待实测）。kgo-tui 由 `inferURLExpiry` 按 `ct + 1h` 推断 `ExpiresAt`（`internal/kugou/client_content.go`），该时长**待实测**。**不要持久化、不要跨会话复用**；播放失败/403 时重新取链。日志里去掉 query，只保留 host/path。
 - `song/url` 必须带 `dfid`（`register_dev`）；`free_part` 只对部分歌曲有效。`/song/url/new` 一次返回多音质，但上游注明音频加密暂不可解，v1 不用。
 - VIP/版权失败要在 UI 明确区分“需要登录”“需要概念版 VIP”“该音质不存在”“试听片段”，不要笼统报网络错误。
 
@@ -229,7 +232,9 @@ v1 搜索只用 `song` + `special`；专辑、歌手、建议、热搜属于 pha
 - `/user/playlist`、`/user/detail`、`/user/vip/detail` 的登录态响应字段（本次只验证了未登录错误码 `20010/20018`）。
 - `/v6/priv_url` 返回的音频是否真加密、Go 解码能否走通；若不能，v1 只用 `/v5/url`。
 - KRC 翻译/罗马音候选如何与主歌词配对（`krctype`/`transuid`/`transname`/`parinfo` 的实际语义与 `[language:]` 的含义）。
-- `song/url` 的 URL 实际有效期与 CDN 域名的地域差异；`backupUrl` 是否同寿命。
+- `song/url` 的 URL 实际有效期与 CDN 域名的地域差异；`backupUrl` 是否同寿命。kgo-tui 暂按 `ct + 1h` 推断，需实测。
+- `register_dev` 应使用上游 `register` 还是 `android` 签名：kgo-tui 当前用 `android` 可拿到 dfid，上游文档写 `register`，需抓包确认。
+- 二维码本地 2 分钟有效期：服务端 key 响应未给过期时间，按 H5 约定处理，需实测。
 - `notSign` 与 `notSignature` 的字段名差异是有意还是上游 bug；当前按“仍签名”实现。
 - 云歌单 `createCloudRequest` 与 `playlistAesEncrypt` 两条路径在网关侧是否完全等价；`playlist/add` 的返回是否含 `listid`。
 - 概念版 `clientver` 的长期取值：11621/20809 是 5.3.21 与首页刷歌的实测值，客户端升级后需重新确认。

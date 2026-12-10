@@ -81,8 +81,10 @@ internal/theme/   配色 token、深浅主题、封面主色明暗适配
 
 - `cmd` → `tui, kugou, player, audio, config, theme`；具体实现的装配只发生在这里，其他包不 `new` 实现。
 - `tui` → `kugou`(接口)、`player`(接口)、`config`、`theme`；只持有 `MusicAPI`、`Playback`、`Store` 三个注入值，不 import `internal/audio`。
-- `player` → `kugou`(仅模型)、`audio`；`audio` → `oto`/`beep`，只暴露 `Sink`（打开、写帧、关闭、音量）。
+- `player` → `kugou`(仅模型)、`audio`；`audio` → `oto`/`beep`，只暴露 `Sink`（打开、写帧、音量、`Flush`、关闭）。
 - `kugou` 不知道 UI 存在；错误必须能区分「未登录 / 无版权 / VIP / URL 过期 / 网络失败」。
+
+当前装配进度（`internal/kugou`、`cmd/kgo-tui`）：`kugou.Client` 已覆盖 `MusicAPI` 的登录、资料、推荐、搜索、取链、歌词；歌单与收藏端点由另一代理同期实现（`client_playlist.go`、`client_favorite.go`）。`cmd/kgo-tui/main.go` 尚未装配真实 `kugou.Client` 与 `player.Engine`，目前以 `player.NewFake()` 启动。
 
 ## 5. 接口草案
 
@@ -206,12 +208,14 @@ type Playback interface {
 
 ## 6. 关键数据流
 
-- **启动与恢复会话**：`cmd` 读 XDG 配置 → 加载设置与会话（没有会话就标记未登录，不阻塞）→ 构造 `kugou.Client`、`player.Engine`（初始化失败回退假实现并在设置页提示）→ `tea.NewProgram` → 首个 `Cmd` 并行拉 `Profile` 与每日推荐。先渲染骨架，数据到了再填。
+- **启动与恢复会话**：`cmd` 读 XDG 配置 → 加载设置与会话（没有会话就标记未登录，不阻塞）→ 构造 `kugou.Client`、`player.Engine`（`NewEngine` 无 Sink/设备失败时返回错误，由 `cmd` 回退 `player.Fake` 并在设置页提示）→ `tea.NewProgram` → 首个 `Cmd` 并行拉 `Profile` 与每日推荐。先渲染骨架，数据到了再填。
 - **扫码登录**：账号页发 `LoginQR` → 得到 `QRChallenge{Key,URL}` → TUI 用纯 Go QR 库把 URL 画成矩阵/`tea.Image` 并 `tea.Tick` 轮询 `LoginQRPoll` → 成功后写会话文件（0600）并让页面重取数据；过期或取消由用户按键触发，不自动重试。
 - **搜索到播放**：输入提交 → 递增 `searchGen` → `Search` → 回包比对代次，过期丢弃 → 选中入队 → `SongURL(song, quality)` → `Playback.Load(ctx, src)` → `Play()`。取链失败（VIP/无版权/网络）只提示，不自动跳下一首；队列播放时提前取下一首地址，失败不影响当前曲目。
-- **流式缓冲到输出**：`Load` 起一条 HTTP Range 流 → 写环形缓冲 → 解码 goroutine 按帧解成 PCM → `audio.Sink` 重采样到设备采样率后交给 oto。`Position` 由已播放帧数推算，`Buffered` 由缓冲字节推算；`Seek` 重建连接或本地重定位，不牵动 UI 代次。
+- **流式缓冲到输出**：`Load` 起一条 HTTP Range 流 → 写环形缓冲 → 解码 goroutine 按帧解成 PCM → `audio.Sink` 重采样到设备采样率后交给 oto。`Position` 由已播放帧数推算，`Buffered` 由缓冲字节推算；`Seek` 重建连接或本地重定位，不牵动 UI 代次；若 Sink 实现 `audio.Flusher`，`Seek` 后调用 `Flush` 丢弃设备残留（`internal/player/engine.go:doSeek`）。
+- **流窗口与断供**：单条音频流的 HTTP Range 内存窗口上限 64MiB，每次读 32KiB，起步攒 128KiB 再解码；断供约 2s 判 `StatusStalled`，恢复后继续（`internal/player/stream.go` 常量、`engine.go:stall`）。
+- **定位**：FLAC 按帧精确 `Seek`；MP3 CBR 按字节比例定位、误差小于一帧，VBR 用 Xing 时长 + 字节比例估算，误差可能超过 50ms 测试阈值；缺时长信息时拒绝定位（`engine.go:seekMP3`）。
 - **歌词到当前行**：`Lyric` 解析成有序 `LyricLine`（KRC 解出 `Words`）→ 缓存 → 每帧用 `Position()` 二分定位当前行 → 当前行加粗、前后行降对比、翻译作副行；无歌词显示「暂无歌词」并给出下一步操作。
-- **频谱**：解码侧每写出 N 帧就复制一段 PCM 到 `tap`（非阻塞，满了丢旧样本）→ FFT goroutine 每约 33ms 取一窗做窗函数与变换 → 归并成 16–96 根柱、快速上升/慢速衰减 → 写原子快照。**View 里不做 FFT。**
+- **频谱**：解码侧每写出 N 帧就复制一段 PCM 到 `tap`（非阻塞，满了丢旧样本）→ FFT goroutine 每约 33ms 取一窗做窗函数与变换 → 归并成固定 64 根柱、快速上升/慢速衰减 → 写原子快照。参数：tap 4096 样本、1024 点 FFT、64 柱、33ms 刷新（`internal/player/spectrum.go`）。**View 里不做 FFT。**
 
 ## 7. 异步与状态
 
