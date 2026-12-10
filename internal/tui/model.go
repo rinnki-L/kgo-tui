@@ -140,6 +140,16 @@ type coverState struct {
 	err     error
 }
 
+// avatarState 是账号页头像图与目标像素尺寸；key 含 URL 与像素尺寸。
+type avatarState struct {
+	key     string
+	url     string
+	img     image.Image
+	w, h    int
+	loading bool
+	err     error
+}
+
 // backEntry 是返回栈的一帧，记录来源页与内容区位置（docs/ui-ux.md §9）。
 type backEntry struct {
 	page   Page
@@ -341,6 +351,9 @@ type Model struct {
 	lyricGen uint64
 	cover    coverState
 	coverGen uint64
+
+	avatar    avatarState
+	avatarGen uint64
 
 	imageCache *imagecache.Cache
 

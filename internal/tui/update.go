@@ -92,7 +92,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.onRemoveSongMsg(msg)
 
 	case profileMsg:
-		m.onProfileMsg(msg)
+		return m, m.onProfileMsg(msg)
+
+	case avatarMsg:
+		m.onAvatarMsg(msg)
 		return m, nil
 
 	case qrStartMsg:
@@ -316,6 +319,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case PageAccount:
 			if m.auth == authLoggedIn {
+				// r 同时重试加载失败的头像；已加载成功的图保留，避免闪烁。
+				if m.avatar.err != nil {
+					m.clearAvatar()
+				}
 				return m, m.reloadProfile()
 			}
 			return m, m.startQR()
@@ -397,9 +404,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "f5":
 		m.switchPage(PageAccount)
 		m.focus = FocusContent
-		if m.auth == authLoggedIn {
-			m.status = "已登录 · F9/L 退出登录 · r 刷新资料"
-			return m, m.reloadProfile()
+		if m.auth == authLoggedIn && !m.qr.active {
+			m.status = "切换账号：扫码成功后将替换当前登录 · Esc 取消"
+			return m, m.startQR()
 		}
 		return m, m.startQR()
 	case "f6":

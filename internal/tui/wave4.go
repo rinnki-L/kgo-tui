@@ -591,38 +591,45 @@ func (m Model) renderImmersiveScene() string {
 }
 
 // viewImages 只引用已缓存图片，不在 View 里下载或解码。
+// 图片协议关闭时不放任何图片；账号头像额外要求账号页且加载成功。
 func (m Model) viewImages() []tea.Image {
-	if m.cover.img == nil || m.cover.key == "" {
+	if m.settings.ImageProtocol == "off" {
 		return nil
 	}
-	if m.immersive {
-		sc := m.immersiveScene()
-		if sc.coverW <= 0 || sc.coverH <= 0 {
-			return nil
+	imgs := make([]tea.Image, 0, 2)
+	if m.cover.img != nil && m.cover.key != "" {
+		if m.immersive {
+			sc := m.immersiveScene()
+			if sc.coverW > 0 && sc.coverH > 0 {
+				imgs = append(imgs, tea.Image{
+					Image:  m.cover.img,
+					Key:    m.cover.key,
+					X:      sc.coverX,
+					Y:      sc.coverY,
+					Width:  sc.coverW,
+					Height: sc.coverH,
+					Fit:    tea.FitContain,
+				})
+			}
+		} else if l := m.layout; l.RightVisible {
+			imgs = append(imgs, tea.Image{
+				Image:  m.cover.img,
+				Key:    m.cover.key,
+				X:      l.Width - l.RightWidth + 1,
+				Y:      2,
+				Width:  rightCoverW,
+				Height: rightCoverH,
+				Fit:    tea.FitContain,
+			})
 		}
-		return []tea.Image{{
-			Image:  m.cover.img,
-			Key:    m.cover.key,
-			X:      sc.coverX,
-			Y:      sc.coverY,
-			Width:  sc.coverW,
-			Height: sc.coverH,
-			Fit:    tea.FitContain,
-		}}
 	}
-	l := m.layout
-	if !l.RightVisible {
+	if avatar, ok := m.accountAvatarImage(); ok {
+		imgs = append(imgs, avatar)
+	}
+	if len(imgs) == 0 {
 		return nil
 	}
-	return []tea.Image{{
-		Image:  m.cover.img,
-		Key:    m.cover.key,
-		X:      l.Width - l.RightWidth + 1,
-		Y:      2,
-		Width:  rightCoverW,
-		Height: rightCoverH,
-		Fit:    tea.FitContain,
-	}}
+	return imgs
 }
 
 func clamp01(v float64) float64 {

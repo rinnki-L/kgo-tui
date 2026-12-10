@@ -3,16 +3,27 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
+	"image"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/rinnki-L/kgo-tui/internal/imagecache"
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
 )
 
 // qrPollInterval 是扫码状态轮询节奏（1.5–2s，docs/features.md §5.8）。
 const qrPollInterval = 1800 * time.Millisecond
+
+// 账号页头像的目标字符格：内区 8×4 格（约 64×64 像素），外面再套一圈边框。
+const (
+	accountAvatarCellsW = 8
+	accountAvatarCellsH = 4
+	accountAvatarBoxW   = accountAvatarCellsW + 2
+	accountAvatarBoxH   = accountAvatarCellsH + 2
+)
 
 // profileState 是账号页顶部的用户资料。
 type profileState struct {
@@ -45,6 +56,14 @@ type profileMsg struct {
 	gen  uint64
 	user kugou.User
 	err  error
+}
+
+// avatarMsg 是账号页头像异步加载结果；gen/key 不符的回包丢弃。
+type avatarMsg struct {
+	gen uint64
+	key string
+	img image.Image
+	err error
 }
 
 type qrStartMsg struct {
@@ -81,6 +100,92 @@ func profileCmd(api kugou.MusicAPI, gen uint64) tea.Cmd {
 		user, err := api.Profile(context.Background())
 		return profileMsg{gen: gen, user: user, err: err}
 	}
+}
+
+// avatarCmd 在 Cmd 内用共享 imagecache 下载并缩放头像，不在 Update/View 里做网络。
+func avatarCmd(cache *imagecache.Cache, url string, w, h int, key string, gen uint64) tea.Cmd {
+	return func() tea.Msg {
+		img, err := cache.Get(context.Background(), url, w, h)
+		return avatarMsg{gen: gen, key: key, img: img, err: err}
+	}
+}
+
+// refreshAvatar 在头像 URL 或目标像素变化时异步加载；失败保留占位。
+// 关闭图片协议或没有缓存时不发请求，账号页只画占位框。
+func (m *Model) refreshAvatar(url string) tea.Cmd {
+	url = strings.TrimSpace(url)
+	if m.imageCache == nil || url == "" || m.settings.ImageProtocol == "off" {
+		m.avatarGen++
+		m.avatar = avatarState{}
+		return nil
+	}
+	pw, ph := coverPixelSize(accountAvatarCellsW, accountAvatarCellsH)
+	if pw <= 0 || ph <= 0 {
+		return nil
+	}
+	key := fmt.Sprintf("%s|%d|%d", url, pw, ph)
+	if m.avatar.key == key && (m.avatar.loading || m.avatar.img != nil || m.avatar.err != nil) {
+		return nil
+	}
+	m.avatarGen++
+	m.avatar = avatarState{key: key, url: url, w: pw, h: ph, loading: true}
+	return avatarCmd(m.imageCache, url, pw, ph, key, m.avatarGen)
+}
+
+func (m *Model) onAvatarMsg(msg avatarMsg) {
+	if msg.gen != m.avatarGen || msg.key != m.avatar.key {
+		return
+	}
+	m.avatar.loading = false
+	m.avatar.err = msg.err
+	m.avatar.img = msg.img
+}
+
+// clearAvatar 在退出登录或切换账号时丢弃旧头像，避免短暂显示上一个账号。
+func (m *Model) clearAvatar() {
+	m.avatarGen++
+	m.avatar = avatarState{}
+}
+
+// accountAvatarImage 返回账号页头像在整屏中的格子矩形。
+// 只有账号页、图片加载成功且图片协议未关闭时才叠加；其余情况保留字符占位框。
+func (m Model) accountAvatarImage() (tea.Image, bool) {
+	if m.page != PageAccount || m.immersive || m.avatar.img == nil || m.avatar.key == "" {
+		return tea.Image{}, false
+	}
+	if m.settings.ImageProtocol == "off" {
+		return tea.Image{}, false
+	}
+	l := m.layout
+	if l.ContentWidth <= 2 || l.TopHeight <= 2 {
+		return tea.Image{}, false
+	}
+	innerW, innerH := l.ContentWidth-2, l.TopHeight-2
+	sc := m.accountScene(innerW, innerH)
+	if sc.avatarRow < 0 || sc.avatarW <= 0 || sc.avatarH <= 0 {
+		return tea.Image{}, false
+	}
+	top := (innerH - len(sc.lines)) / 2
+	if top < 0 {
+		top = 0
+	}
+	// 头像框被裁出可视区时不叠加，避免图片压到其他区块。
+	if top+sc.avatarRow+accountAvatarBoxH > innerH {
+		return tea.Image{}, false
+	}
+	x0 := 0
+	if l.NavVisible {
+		x0 = l.NavWidth
+	}
+	return tea.Image{
+		Image:  m.avatar.img,
+		Key:    m.avatar.key,
+		X:      x0 + 1 + sc.avatarX,
+		Y:      1 + top + sc.avatarRow + 1,
+		Width:  sc.avatarW,
+		Height: sc.avatarH,
+		Fit:    tea.FitContain,
+	}, true
 }
 
 // qrStartCmd 在同一条 Cmd 里取二维码并在 Cmd 内生成模块矩阵与半块字符画，
@@ -141,9 +246,10 @@ func (m *Model) reloadProfile() tea.Cmd {
 	return profileCmd(m.api, m.profileGen)
 }
 
-func (m *Model) onProfileMsg(msg profileMsg) {
+// onProfileMsg 应用资料回包；成功时顺带按新头像 URL 异步加载头像。
+func (m *Model) onProfileMsg(msg profileMsg) tea.Cmd {
 	if msg.gen != m.profileGen {
-		return
+		return nil
 	}
 	m.profile.loading = false
 	m.profile.loaded = true
@@ -152,16 +258,17 @@ func (m *Model) onProfileMsg(msg profileMsg) {
 			m.auth = authLoggedOut
 			m.profile.user = kugou.User{}
 			m.profile.err = nil
+			m.clearAvatar()
 			if m.page == PageAccount {
 				m.status = "未登录 · F5 扫码登录 · 8 账号页"
 			}
-			return
+			return nil
 		}
 		m.profile.err = msg.err
 		if m.page == PageAccount {
 			m.status = "加载账号资料失败：" + errReason(msg.err) + " · 按 r 重试"
 		}
-		return
+		return nil
 	}
 	m.auth = authLoggedIn
 	m.profile.user = msg.user
@@ -169,6 +276,7 @@ func (m *Model) onProfileMsg(msg profileMsg) {
 	if m.page == PageAccount {
 		m.status = "已登录：" + displayNickname(msg.user) + " · F9/L 退出登录 · r 刷新"
 	}
+	return m.refreshAvatar(msg.user.AvatarURL)
 }
 
 func displayNickname(u kugou.User) string {
@@ -184,13 +292,10 @@ func displayNickname(u kugou.User) string {
 // ---- 扫码登录 ----
 
 // startQR 发起一次扫码；会作废旧轮询链，禁止重复发起。
+// 已登录时也允许发起，用新账号替换当前会话（切换账号）。
 func (m *Model) startQR() tea.Cmd {
 	if m.api == nil {
 		m.status = "数据服务未接入 · 无法发起扫码登录"
-		return nil
-	}
-	if m.auth == authLoggedIn {
-		m.status = "已登录 · F9/L 退出登录"
 		return nil
 	}
 	if m.qr.active && m.qr.loading {
@@ -199,7 +304,11 @@ func (m *Model) startQR() tea.Cmd {
 	m.qrGen++
 	gen := m.qrGen
 	m.qr = qrState{active: true, gen: gen, loading: true, status: kugou.LoginWaiting}
-	m.status = "正在获取登录二维码…"
+	if m.auth == authLoggedIn {
+		m.status = "正在获取切换账号二维码… · Esc 取消并保留当前登录"
+	} else {
+		m.status = "正在获取登录二维码…"
+	}
 	return qrStartCmd(m.api, gen)
 }
 
@@ -297,6 +406,7 @@ func (m *Model) onQRPollMsg(msg qrPollMsg) tea.Cmd {
 		m.qr = qrState{}
 		m.auth = authLoggedIn
 		m.profile.loaded = false
+		m.clearAvatar()
 		m.playlistsLoaded = false
 		m.status = "登录成功 · 正在刷新资料与每日推荐…"
 		return tea.Batch(
@@ -375,6 +485,7 @@ func (m *Model) onLogoutMsg(msg logoutMsg) {
 func (m *Model) applyLoggedOut(persisted bool, _ error) {
 	m.auth = authLoggedOut
 	m.profile = profileState{loaded: true}
+	m.clearAvatar()
 	m.daily = dailyState{}
 	m.playlists = nil
 	m.playlistsLoaded = true

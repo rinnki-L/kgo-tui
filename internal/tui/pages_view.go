@@ -337,82 +337,187 @@ func (m Model) playlistDetailStateLines() []string {
 	}
 }
 
+// accountScene 是账号页内容与头像几何：渲染和 View.Images 用同一份布局，
+// 保证图片位置与字符占位框严格对齐。
+type accountScene struct {
+	lines []string
+	// avatarRow 是头像框顶边在 lines 中的下标；未显示头像时为 -1。
+	avatarRow int
+	// avatarX 是头像内区左边界相对内容区（innerW）的列偏移。
+	avatarX, avatarW, avatarH int
+}
+
 // accountLines 渲染资料卡与扫码区。二维码字符画在 Cmd 里生成，这里只取用。
 func (m Model) accountLines(innerW, innerH int) []string {
+	return m.accountScene(innerW, innerH).lines
+}
+
+func (m Model) accountScene(innerW, innerH int) accountScene {
 	if m.api == nil {
-		return []string{
+		return accountScene{avatarRow: -1, lines: []string{
 			"数据服务未接入",
 			"当前没有可用的在线数据，不做假数据",
 			"按 ? 查看键位 · 1–8 切页",
-		}
+		}}
+	}
+	if m.qr.active {
+		return m.accountQRScene(innerW, innerH)
 	}
 	u := m.profile.user
 	if m.auth == authLoggedIn || u.Nickname != "" || u.UserID != "" {
-		vip := u.VIPType
-		if vip == "" {
-			vip = "未开通"
-		}
-		lines := []string{
-			"  ╭────────╮",
-			"  │ 头像占位 │",
-			"  ╰────────╯",
-			m.styles.Playing.Render("● 已登录"),
-			m.styles.AccentBold.Render(displayNickname(u)),
-			m.styles.Muted.Render("ID：" + fallback(u.UserID, "—")),
-			m.styles.Muted.Render("VIP：" + vip),
-			"",
-			m.styles.Faint.Render("F9/L 退出登录 · r 刷新资料"),
-		}
-		if m.profile.loading {
-			lines = append(lines, m.styles.Muted.Render("正在刷新资料…"))
-		}
-		if m.profile.err != nil {
-			lines = append(lines, m.styles.Error.Render("资料加载失败："+errReason(m.profile.err)+" · r 重试"))
-		}
-		return lines
+		return m.accountProfileScene(innerW, innerH)
+	}
+	return accountScene{avatarRow: -1, lines: []string{
+		m.styles.Warning.Render("○ 未登录"),
+		m.styles.AccentBold.Render("尚未登录酷狗音乐概念版"),
+		"",
+		"扫码后可加载资料、每日推荐、歌单与收藏",
+		"",
+		m.styles.Text.Render("F5 扫码登录"),
+		m.styles.Muted.Render("F6 短信登录（phase 2，暂未开放）"),
+		"",
+		m.styles.Faint.Render("1–8 切页 · ? 查看键位"),
+	}}
+}
+
+// accountProfileScene 是已登录资料卡：头像、昵称、ID、VIP 与可用操作。
+// innerH 足够时补充登录方式/账号体系/已解锁功能，避免宽屏下资料卡过空。
+func (m Model) accountProfileScene(innerW, innerH int) accountScene {
+	u := m.profile.user
+	sc := accountScene{avatarRow: -1, avatarW: accountAvatarCellsW, avatarH: accountAvatarCellsH}
+	lines := []string{
+		m.styles.Playing.Render("● 已登录 · 酷狗音乐概念版"),
+		"",
 	}
 
-	if m.qr.active {
-		lines := []string{
-			m.styles.Warning.Render("○ 未登录"),
-			m.styles.AccentBold.Render(scanStatusText(m.qr.status, m.qr.lastErr)),
+	sc.avatarRow = len(lines)
+	sc.avatarX = max(0, (innerW-accountAvatarBoxW)/2) + 1
+	monogram := avatarMonogram(u.Nickname)
+	lines = append(lines, "╭"+strings.Repeat("─", accountAvatarCellsW)+"╮")
+	for i := 0; i < accountAvatarCellsH; i++ {
+		label := ""
+		if i == accountAvatarCellsH/2 {
+			label = monogram
 		}
-		if m.qr.loading {
-			lines = append(lines, m.styles.Muted.Render("正在获取二维码…"))
-			return lines
+		lines = append(lines, "│"+centerText(label, accountAvatarCellsW)+"│")
+	}
+	lines = append(lines, "╰"+strings.Repeat("─", accountAvatarCellsW)+"╯")
+	if m.avatar.loading {
+		lines = append(lines, m.styles.Faint.Render("头像加载中…"))
+	} else if m.avatar.err != nil {
+		lines = append(lines, m.styles.Error.Render("头像加载失败 · r 重试"))
+	} else if m.avatar.img == nil && m.settings.ImageProtocol == "off" && strings.TrimSpace(u.AvatarURL) != "" {
+		lines = append(lines, m.styles.Faint.Render("图片协议已关闭 · 按 p 开启（下次启动生效）"))
+	}
+
+	vip := u.VIPType
+	if strings.TrimSpace(vip) == "" {
+		vip = "未开通"
+	}
+	lines = append(lines,
+		"",
+		m.styles.AccentBold.Render(truncateText(displayNickname(u), max(1, innerW-4))),
+		m.styles.Muted.Render("ID  "+fallback(u.UserID, "—")),
+		m.styles.Muted.Render("VIP "+vip),
+	)
+	if m.profile.loading {
+		lines = append(lines, m.styles.Faint.Render("正在刷新资料…"))
+	} else if m.profile.err != nil {
+		lines = append(lines, m.styles.Error.Render("资料加载失败："+errReason(m.profile.err)+" · r 重试"))
+	}
+	// 宽屏下补充真实来源与已解锁能力，避免资料卡只剩三行字。
+	if innerH >= 26 {
+		facts := []string{
+			"登录方式  扫码登录（F5 重新扫码）",
+			"账号体系  酷狗音乐概念版",
+			"已解锁    每日推荐 · 我的歌单 · 收藏",
 		}
-		art := m.qr.art
-		artW, artH := 0, len(art)
-		if len(art) > 0 {
-			artW = lipglossWidth(art[0])
-		}
-		switch {
-		case artW == 0:
-			lines = append(lines, m.styles.Error.Render("二维码不可用 · r 刷新"))
-		case artW > innerW-2:
-			lines = append(lines, m.styles.Warning.Render(
-				fmt.Sprintf("二维码需 %d 列，当前内容区 %d 列", artW, innerW)))
-			lines = append(lines, m.styles.Muted.Render("请加宽终端，或按 u 显示登录链接 / e 导出 PNG"))
-		case artH+6 > innerH:
-			lines = append(lines, m.styles.Warning.Render(
-				fmt.Sprintf("二维码需 %d 行，当前内容区 %d 行", artH+6, innerH)))
-			lines = append(lines, m.styles.Muted.Render("请放大终端，或按 e 导出 PNG 用手机相册选图"))
-		default:
-			lines = append(lines, "")
-			lines = append(lines, art...)
+		factW := 0
+		for _, f := range facts {
+			if w := lipglossWidth(f); w > factW {
+				factW = w
+			}
 		}
 		lines = append(lines, "")
-		lines = append(lines, m.styles.Text.Render("备用码："+formatBackupCode(m.qr.challenge.Key)))
-		lines = append(lines, m.styles.Faint.Render("e 导出 PNG · u 登录链接 · F5 重新扫码 · r 刷新 · Esc 取消"))
-		return lines
+		for _, f := range facts {
+			lines = append(lines, m.styles.Muted.Render(padRight(f, factW)))
+		}
 	}
+	divider := strings.Repeat("─", clampInt(innerW-14, 10, 32))
+	actions := []string{
+		"F5  切换账号 / 重新扫码",
+		"r   刷新资料与头像",
+		"F9/L 退出登录",
+	}
+	actionW := 0
+	for _, a := range actions {
+		if w := lipglossWidth(a); w > actionW {
+			actionW = w
+		}
+	}
+	lines = append(lines, "", m.styles.Faint.Render(divider))
+	for i, a := range actions {
+		style := m.styles.Text
+		if i == len(actions)-1 {
+			style = m.styles.Faint
+		}
+		lines = append(lines, style.Render(padRight(a, actionW)))
+	}
+	sc.lines = lines
+	return sc
+}
 
-	return []string{
-		"○ 未登录",
-		"F5 扫码登录 · r 刷新二维码",
-		"F6 短信登录（phase 2，暂未开放）",
-		"登录后可加载每日推荐、歌单与收藏",
+// accountQRScene 是扫码区：未登录登录、已登录时切换账号共用。
+func (m Model) accountQRScene(innerW, innerH int) accountScene {
+	sc := accountScene{avatarRow: -1}
+	var lines []string
+	if m.auth == authLoggedIn {
+		lines = append(lines,
+			m.styles.Warning.Render("◐ 切换账号"),
+			m.styles.Faint.Render("扫码成功后将替换当前登录 · Esc 取消"),
+		)
+	} else {
+		lines = append(lines, m.styles.Warning.Render("○ 未登录"))
 	}
+	lines = append(lines, m.styles.AccentBold.Render(scanStatusText(m.qr.status, m.qr.lastErr)))
+	if m.qr.loading {
+		lines = append(lines, m.styles.Muted.Render("正在获取二维码…"))
+		sc.lines = lines
+		return sc
+	}
+	art := m.qr.art
+	artW, artH := 0, len(art)
+	if len(art) > 0 {
+		artW = lipglossWidth(art[0])
+	}
+	switch {
+	case artW == 0:
+		lines = append(lines, m.styles.Error.Render("二维码不可用 · r 刷新"))
+	case artW > innerW-2:
+		lines = append(lines, m.styles.Warning.Render(
+			fmt.Sprintf("二维码需 %d 列，当前内容区 %d 列", artW, innerW)))
+		lines = append(lines, m.styles.Muted.Render("请加宽终端，或按 u 显示登录链接 / e 导出 PNG"))
+	case artH+6 > innerH:
+		lines = append(lines, m.styles.Warning.Render(
+			fmt.Sprintf("二维码需 %d 行，当前内容区 %d 行", artH+6, innerH)))
+		lines = append(lines, m.styles.Muted.Render("请放大终端，或按 e 导出 PNG 用手机相册选图"))
+	default:
+		lines = append(lines, "")
+		lines = append(lines, art...)
+	}
+	lines = append(lines, "")
+	lines = append(lines, m.styles.Text.Render("备用码："+formatBackupCode(m.qr.challenge.Key)))
+	lines = append(lines, m.styles.Faint.Render("e 导出 PNG · u 登录链接 · F5 重新扫码 · r 刷新 · Esc 取消"))
+	sc.lines = lines
+	return sc
+}
+
+// avatarMonogram 取昵称首字符做占位；图片协议不可用或被关闭时它就是头像的视觉替身。
+func avatarMonogram(nickname string) string {
+	for _, r := range strings.TrimSpace(nickname) {
+		return string(r)
+	}
+	return "头"
 }
 
 func fallback(s, alt string) string {
