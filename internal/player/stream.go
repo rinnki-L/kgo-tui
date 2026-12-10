@@ -179,6 +179,31 @@ func (s *byteStream) Close() error {
 // wait 等待后台下载 goroutine 退出。
 func (s *byteStream) wait() { s.wg.Wait() }
 
+// waitBytes 等待缓冲达到 n 字节、到达 EOF 或失败。用于 128KiB 起步缓冲。
+// 调用方应保证 ctx 可被取消（Load 的 session ctx 在 Close 时取消）。
+func (s *byteStream) waitBytes(ctx context.Context, n int64) error {
+	for {
+		s.mu.Lock()
+		have := int64(len(s.data))
+		eof, closed, err, size := s.eof, s.closed, s.err, s.size
+		s.mu.Unlock()
+		if closed {
+			return ErrClosed
+		}
+		if err != nil {
+			return err
+		}
+		if have >= n || eof || (size >= 0 && have >= size) {
+			return nil
+		}
+		select {
+		case <-s.notify:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 // downloaded 返回已缓冲字节数与已知总长度（未知为 -1）。
 func (s *byteStream) downloaded() (int64, int64) {
 	s.mu.Lock()

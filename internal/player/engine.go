@@ -186,6 +186,14 @@ func (e *Engine) Load(ctx context.Context, src kugou.AudioSource) error {
 	}
 	s.info = info
 
+	// 大文件先攒 128KiB 再交解码器；小文件本身不足一档，直接读到 EOF 即可。
+	if _, total := s.stream.downloaded(); total < 0 || total >= initialBufferBytes {
+		if err := s.stream.waitBytes(sctx, initialBufferBytes); err != nil {
+			e.abortLoad(s, err)
+			return err
+		}
+	}
+
 	decoder, format, err := openDecoder(s.stream, info)
 	if err != nil {
 		e.abortLoad(s, err)
