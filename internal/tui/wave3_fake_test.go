@@ -333,3 +333,11 @@ func (a *waveAPI) ReportPlay(_ context.Context, _ kugou.Song, _ bool) error {
 	}
 	return nil
 }
+
+// SMSCode/LoginSMS 只是让 waveAPI 继续满足 MusicAPI；短信登录不在本文件的
+// 用例范围内，真实流程由 internal/kugou 的客户端测试覆盖。
+func (a *waveAPI) SMSCode(_ context.Context, _ string) error { return nil }
+
+func (a *waveAPI) LoginSMS(_ context.Context, _, _ string) (kugou.LoginState, error) {
+	return kugou.LoginState{}, nil
+}
