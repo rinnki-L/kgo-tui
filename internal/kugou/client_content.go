@@ -240,6 +240,11 @@ func (c *Client) SongURL(ctx context.Context, song Song, q Quality) (AudioSource
 		size = end
 	}
 	format := strings.ToLower(strings.TrimSpace(firstText(payload.ExtName, payload.Extname)))
+	// 服务端在没有目标音质或账号无权限时仍可能 status=1 返回低档文件；
+	// 这里拒绝静默降级，把“要不要换档”的决定留给上层。
+	if err := verifySongURLQuality(q, format, rawInt64(payload.BitRate)); err != nil {
+		return AudioSource{}, err
+	}
 	return AudioSource{
 		URL:       chosen,
 		Format:    format,
@@ -638,7 +643,8 @@ func qualityParam(q Quality) (string, bool) {
 	case QualityFLAC:
 		return "flac", true
 	case QualityHiRes:
-		// v1 不验收 Hi-Res，按上游 high（无损）取值，避免猜新参数。
+		// 概念版 `high` 就是 Hi-Res 档（24bit 无损），不是“普通无损”；
+		// 普通无损是 `flac`。kugou_sdk 的 AudioQuality::HiRes.as_param() 同为 "high"。
 		return "high", true
 	default:
 		return "", false

@@ -1,0 +1,48 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "message": "",
+  "data": [
+    {
+      "quality": "128",
+      "status": 1,
+      "privilege": 0,
+      "fail_process": 0,
+      "info": {
+        "tracker_url": [],
+        "en_tracker_url": [
+          "https://fs.youthandroid2.kugou.com/fixture/v3/enc128/yp/full/qu128_en57b54211631cbd728ba70037190dced7.mgg",
+          "https://fs.youthandroid.kugou.com/fixture/v3/enc128/yp/full/qu128_en57b54211631cbd728ba70037190dced7.mgg"
+        ],
+        "extname": "mp3",
+        "en_extname": "mgg",
+        "bitrate": 128,
+        "filesize": 2914675,
+        "en_filesize": 1632458,
+        "en_ekey": "XE+A5yaeY8fMhdOYtvWS1J97ouabxM2BbBNtF97ymgyOPJpWYhRz/9/JhyNKqpe2wL+zrA/+iCuzBHzh1tPFuwu5oUejoKHTat3RX5GxdABoGH1tcpvQjPjk6BHGxNz7me2+U+AoaIrcf7nXK1k94E8frb1be/MQJpw5WjSSi42/W7HJuYJU7JR0oLiDS7lqN0UFGXRbAtUEXCsPVxcX+RCLHJ8NJfBkRMDq9DXvKJy7DRlMkLlapxSLnkXizDqomeYCdQ23ZlK4cmP/3SyOav68pwCJbc3FL4pmbgI8jyZs3CYXhJYoWqPYP6fF653idBl+bh1Xc29z9kw04g2zAy4FSuX5Dj5FKmjYygEh/tMLwLAXOE6bu6aAnTW4XzEA35hxuTRg1ehbgaGMb60fnbu2VRG5Q0iXTJToVukyO4g1gS3SKNi60tP/wiToKZXZ5N9zHmOCqf7V0rHDdM0OkbCUl+zyzzVJmgXm1B5s8Dd0WdI/KVAkrD/8I5yqmAgbAprtvjA0zNYpnyIeciQ8agmGuQ/1JRWlSIgZQH1YCs2jtsMyX9XO7qjR3eTxTmIt2asr+RnKaHKE6xyyAu5qhm8ojOHZ3cHKBJPLNo3OV1O39c94qgjlh6D3TLlXZPa95lD/iUmdXokZEhDt/Sdinvs5fRIP0XSx6fP9K5/BBjjkZ+EYKP3QECW+L3X1wDS8LocxIKUm4sT9cTG08SJrJWtgNhB4DgPvFBpBWVORsPZe67Su3FOwpSVJluWCbMI8wpK8Jf6h14qD3nznpYiCdpkp9fcf0SL2R0Y1LS0syOAAWaOR1YQuLCMQBr5Y7O2GmKg6db3D7D7FEev6KjYpZwGiCmvY4j77iXWXg7aiaDGbX7+PuZYhtdaTrfboREYJswuQVLOeMUdaPs/8/Eh/F/2lnHCe9ajUdFP8bLN2djb8xMkI2RIXRIPCLzEodgGI",
+        "duration": 182125,
+        "tracker_status": 1
+      }
+    },
+    {
+      "quality": "high",
+      "status": 1,
+      "privilege": 0,
+      "fail_process": 0,
+      "info": {
+        "tracker_url": [],
+        "en_tracker_url": [
+          "https://fs.youthandroid2.kugou.com/fixture/v3/enchigh/yp/full/quhigh_en63b9512690ec9c7e6ba0115e4f47a309.mflac"
+        ],
+        "extname": "flac",
+        "en_extname": "mflac",
+        "bitrate": 988,
+        "filesize": 22518149,
+        "en_filesize": 22518149,
+        "en_ekey": "dGlmaG14SkpZRk96c25qYlZIdmI3VnNaRW1LcEtZRUxQUjBtWmlKWEFOQWsvUnpRQndWVkxZNUhobnZEYlN1WWNxNERoTlpTekhCTzEyNURzaG1tdVo2VUxQbGRGY1B2MnlLMEJTSk02S3JPZXF3ai9jOWNML0R2VkU1MVF3WlhybS9hMGZXZGlQWHZOei9GazFDbDBXaitQdXkvSXBMekdNdlFYUVhRWDg2NVBGQmF1N3NhME9nc0RpazNpbkcxcnJsNTBwOEpwOExxeVZFTHRpSTNTdmN0TXhCczBiOE1qSXVNVjQyOENrSHlsaCtSQVROcjd4WlhZOFdwQTllZU9pUUE2RFhDQ2g5eUtJYi9mZ001Nlo5WFRBTzVPemxBN1BlbCsrYlF1dmJjS1Y1MjY4MFdueWhOY1dVdWU5WXkxQld5VzJXLzJ4d1liK3BkQy95Vk55dWYzeUpNOWZiN3ZUQUlqNGxlYzd5eUo1VTNpVm1MamdjQXVzeVNNSjJzRkJCWDZQbUhsOHJRY1NWb1d3QVlOM1IyeHZSbWZhYnYyTFRHeFFDdU9pUS9jNnFPbFJwS0pta2lNVVJyLzVNbllhOFdWU1ZFc0lyRlFRQjQrK0lqM05VTnh4Q1pIMHMzcVpvWnNGRDZUTVlxVGJBYXU3cmE1SjBoek9Ca3NnWUdDNWRidmxTZU53VnlORDc3d1VFdURNemJXU2t2Q3VsM0lHMmpkM2dGQmRyazM2TDYvUUh4WUlxL2JTUjBOVzFHQ2ZKUzBRaU9GdFNlNXZTSERMakFydkJKRThkb21TRWtra1NuZ3JmWmtFM3JiSlRsNmZyVU9VOFg0bWZURm5Za2R5WnlsbDVpSENGU0NVc09GV1NPUytGUmNIbmdVbmF6SlBiZFl1WS92UHd3TEhrbVZRckk0cGs3OXR5cFpRbGNodjZYZERZeHQrSTZTd1h6amhIRVZNV1ZUMFp4a2Y0RWJ4c1BwNG5UL0NOWDk5VTltV2FFZ2FRYTU3NFpCZ2o3MkYwZ1JNQ2pUdVhJcC9FdVJpMkRWcTc2c1d6cWFGMEljSmp2VUtBUmJJVldjWG5wQm92a2NhVmNXcGFWZXA0WEVMZTdyQlo0cDhwb0xxYlNCUW5lamdwMzlHNHd4RjNPaUZFUWppLzRkWndMYXF3eUd3cFhGMytYMkFQN2ZWVnYxdDl5QzVDTytCcSthekNwRDRqWFBJMXBwQTRNNWVpZmRpTGRpVlh4YU9oV050RHdvQTR1VUU1Z1lvaVNIY2U=",
+        "duration": 182083,
+        "tracker_status": 1
+      }
+    }
+  ]
+}

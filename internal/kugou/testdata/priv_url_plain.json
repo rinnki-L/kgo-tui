@@ -1,0 +1,106 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "message": "",
+  "data": [
+    {
+      "quality": "128",
+      "status": 1,
+      "privilege": 0,
+      "fail_process": 0,
+      "info": {
+        "tracker_url": [
+          "https://fs.youthandroid.kugou.com/fixture/v3/plain128/yp/full/qu128.mp3",
+          "https://fs.youthandroid2.kugou.com/fixture/v3/plain128/yp/full/qu128.mp3"
+        ],
+        "en_tracker_url": [],
+        "extname": "mp3",
+        "en_extname": "",
+        "bitrate": 128,
+        "filesize": 2914675,
+        "en_filesize": 0,
+        "en_ekey": "",
+        "duration": 182125,
+        "tracker_status": 1
+      }
+    },
+    {
+      "quality": "320",
+      "status": 1,
+      "privilege": 0,
+      "fail_process": 0,
+      "info": {
+        "tracker_url": [
+          "https://fs.youthandroid.kugou.com/fixture/v3/plain320/yp/full/qu320.mp3?ct=1700003600"
+        ],
+        "en_tracker_url": [],
+        "extname": "mp3",
+        "en_extname": "",
+        "bitrate": 320,
+        "filesize": 7286319,
+        "en_filesize": 0,
+        "en_ekey": "",
+        "duration": 182125,
+        "tracker_status": 1
+      }
+    },
+    {
+      "quality": "flac",
+      "status": 1,
+      "privilege": 0,
+      "fail_process": 0,
+      "info": {
+        "tracker_url": [
+          "https://fs.youthandroid.kugou.com/fixture/v3/plainflac/yp/full/quflac.mflac?ct=1700003600"
+        ],
+        "en_tracker_url": [],
+        "extname": "flac",
+        "en_extname": "",
+        "bitrate": 378,
+        "filesize": 8616963,
+        "en_filesize": 0,
+        "en_ekey": "",
+        "duration": 182083,
+        "tracker_status": 1
+      }
+    },
+    {
+      "quality": "high",
+      "status": 1,
+      "privilege": 0,
+      "fail_process": 0,
+      "info": {
+        "tracker_url": [
+          "https://fs.youthandroid.kugou.com/fixture/v3/plainhigh/yp/full/quhigh.flac?ct=1700003600"
+        ],
+        "en_tracker_url": [],
+        "extname": "flac",
+        "en_extname": "",
+        "bitrate": 988,
+        "filesize": 22518149,
+        "en_filesize": 0,
+        "en_ekey": "",
+        "duration": 182083,
+        "tracker_status": 1
+      }
+    },
+    {
+      "quality": "viper_atmos",
+      "status": 0,
+      "privilege": 10,
+      "fail_process": 32,
+      "info": {
+        "tracker_url": [],
+        "en_tracker_url": [],
+        "extname": "",
+        "en_extname": "",
+        "bitrate": 0,
+        "filesize": 17882993,
+        "en_filesize": 0,
+        "en_ekey": "",
+        "duration": 182000,
+        "tracker_status": 2
+      }
+    }
+  ]
+}
