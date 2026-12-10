@@ -22,6 +22,10 @@ jobs:
         run: go build ./...
       - name: go test
         run: go test ./... -count=1
+      - name: go test -race
+        run: go test ./... -race -count=1
+      - name: go test flaky probe (-count=3)
+        run: go test ./... -count=3
       - name: go vet
         run: go vet ./...
       - name: gofmt
