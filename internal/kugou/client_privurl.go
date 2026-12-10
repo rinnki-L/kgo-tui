@@ -54,8 +54,8 @@ type PrivURLEntry struct {
 	BackupURL []string
 	Status    int
 	Privilege int
-	// Paid 表示该条目被付费/权限拦截：privilege>0 或 fail_process 非 0。
-	// 概念版多音质响应里 fail_process 常是数字（如 32），不是数组。
+	// Paid 表示该条目被付费/权限拦截：fail_process 非 0 或 pay_type>0。
+	// 注意 privilege 不是付费标志：实网可播条目 privilege 常为 8/10。
 	Paid bool
 	// Encrypted 表示该条目只返回了 en_tracker_url，需要 en_ekey 解密。
 	Encrypted     bool
@@ -82,9 +82,43 @@ func (c *Client) PrivURL(ctx context.Context, song Song, qualities ...Quality) (
 		return nil, fmt.Errorf("歌曲缺少 hash，无法获取播放地址: %w", ErrNoCopyright)
 	}
 
+	// 实网结论：`qualities[]` 数组只回第一条，且 high 会漂移成 flac（同一首歌
+	// 请求 [high,flac,320,128] 返回 flac）。单值 `quality` 字段才能稳定拿到目标档，
+	// 所以按请求的每一档各发一次，再按 quality 去重合并。
 	requested, err := privURLQualities(qualities)
 	if err != nil {
 		return nil, err
+	}
+
+	out := make([]PrivURLEntry, 0, len(requested))
+	seen := make(map[string]struct{}, len(requested))
+	for _, qual := range requested {
+		items, err := c.privURLOne(ctx, song, qual)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			entry := item.entry()
+			key := strings.ToLower(strings.TrimSpace(entry.Quality))
+			if key == "" {
+				key = qual
+			}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, entry)
+		}
+	}
+	return out, nil
+}
+
+// privURLOne 用单值 quality 取一档地址。响应里仍可能只有别的档（服务端降级），
+// 由调用方按 quality 过滤，这里不做判断。
+func (c *Client) privURLOne(ctx context.Context, song Song, quality string) ([]privURLItem, error) {
+	hash := strings.ToLower(strings.TrimSpace(song.Hash))
+	if hash == "" {
+		return nil, fmt.Errorf("歌曲缺少 hash，无法获取播放地址: %w", ErrNoCopyright)
 	}
 
 	token, userID := c.session()
@@ -102,9 +136,10 @@ func (c *Client) PrivURL(ctx context.Context, song Song, qualities ...Quality) (
 	body, err := marshalJSONValue(Object{
 		{Key: "area_code", Value: "1"},
 		{Key: "behavior", Value: "play"},
-		{Key: "qualities", Value: requested},
+		{Key: "quality", Value: quality},
 		{Key: "resource", Value: Object{
-			{Key: "album_audio_id", Value: numericParam(song.AudioID)},
+			// 概念版要求字符串形态；发送数字会被判参数错误（实网 error_code=20010）。
+			{Key: "album_audio_id", Value: strings.TrimSpace(song.AudioID)},
 			{Key: "collect_list_id", Value: privURLCollectList},
 			{Key: "collect_time", Value: now.UnixMilli()},
 			{Key: "hash", Value: hash},
@@ -172,12 +207,7 @@ func (c *Client) PrivURL(ctx context.Context, song Song, qualities ...Quality) (
 		}
 		return nil, fmt.Errorf("多音质取链未返回任何音质（status=%d）: %w", status, ErrNoCopyright)
 	}
-
-	out := make([]PrivURLEntry, 0, len(items))
-	for _, item := range items {
-		out = append(out, item.entry())
-	}
-	return out, nil
+	return items, nil
 }
 
 // PrivURLSource 从 /v6/priv_url 的结果里取指定音质。
@@ -265,6 +295,7 @@ type privURLItem struct {
 	Status      json.RawMessage `json:"status"`
 	Privilege   json.RawMessage `json:"privilege"`
 	FailProcess json.RawMessage `json:"fail_process"` // 数字位掩码，语义待验证，暂不参与判定
+	PayType     json.RawMessage `json:"pay_type"`
 	Info        privURLInfo     `json:"info"`
 }
 
@@ -285,6 +316,8 @@ func (i privURLItem) entry() PrivURLEntry {
 	plain := firstHTTPURL(i.Info.TrackerURL)
 	encrypted := firstHTTPURL(i.Info.EnTrackerURL)
 	privilege := int(rawInt64(i.Privilege))
+	payType := int(rawInt64(i.PayType))
+	failProcess := int(rawInt64(i.FailProcess))
 	entry := PrivURLEntry{
 		Quality:   strings.TrimSpace(i.Quality),
 		BitRate:   normalizeBitRate(rawInt64(i.Info.BitRate)),
@@ -293,9 +326,10 @@ func (i privURLItem) entry() PrivURLEntry {
 		BackupURL: nonEmptyURLs(i.Info.TrackerURL),
 		Status:    int(rawInt64(i.Status)),
 		Privilege: privilege,
-		// 概念版把付费/权限拦截放在 privilege（>0），fail_process 是数字位掩码，
-		// 语义未验证，不作为判定依据（见 docs 的待验证项）。
-		Paid:          privilege > 0,
+		// 实网结论：可播条目 privilege 常是 8/10，同时 _msg 写 "Allow: the audio is
+		// free(copyright)"、fail_process=0、pay_type=0。所以 privilege>0 并不表示付费，
+		// 只能说明“有权限标记”。付费/拦截看 fail_process 位掩码与 pay_type。
+		Paid:          failProcess != 0 || payType > 0,
 		EncryptedFmt:  strings.ToLower(strings.TrimSpace(i.Info.EnExtName)),
 		EncryptedSize: rawInt64(i.Info.EnFileSize),
 	}

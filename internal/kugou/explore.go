@@ -222,6 +222,27 @@ func (c *Client) PlaylistTags(ctx context.Context) ([]PlaylistTag, error) {
 		if err := json.Unmarshal(raw, &w); err != nil {
 			continue
 		}
+		// 实网 /pubsongs/v1/get_tags_by_type 返回「父分类 + son[] 叶子」两层：
+		// 只有叶子 tag_id 能作为 CategoryPlaylists 的 categoryid（父 id 返回空列表），
+		// 所以这里把 son 展平，父分类名放进 Intro 保留分组语境。
+		if len(w.Son) > 0 {
+			parent := w.tag()
+			for _, childRaw := range w.Son {
+				var child playlistTagWire
+				if err := json.Unmarshal(childRaw, &child); err != nil {
+					continue
+				}
+				tag := child.tag()
+				if tag.Name == "" {
+					continue
+				}
+				if tag.Intro == "" {
+					tag.Intro = parent.Name
+				}
+				tags = append(tags, tag)
+			}
+			continue
+		}
 		tag := w.tag()
 		if tag.Name == "" {
 			continue
@@ -539,6 +560,10 @@ func parseDiscoveryCard(raw json.RawMessage, fallbackID int, module string) (Dis
 		CoverURL:     normalizeCover(firstText(w.CardInfo.CoverPic, w.CoverPic)),
 		Songs:        parseSongRows(w.SongList),
 	}
+	if len(card.Songs) == 0 {
+		// 3107（AI 免费听）等卡片把歌曲放在 list，项结构与 song_list 相同。
+		card.Songs = parseSongRows(w.List)
+	}
 	if card.ID == 0 {
 		card.ID = int(w.CardInfo.CardID)
 	}
@@ -575,7 +600,10 @@ type discoveryCardWire struct {
 	DisplayStyle int               `json:"display_style"`
 	CoverPic     string            `json:"cover_pic"`
 	SongList     []json.RawMessage `json:"song_list"`
-	TagList      []struct {
+	// 部分卡片（如 3107 AI 免费听）把歌曲放在 data.list，而不是 song_list。
+	// 频道/实验室卡片的 list 项没有歌曲身份字段，decodeSong 会跳过，不会误判。
+	List    []json.RawMessage `json:"list"`
+	TagList []struct {
 		LabelID     json.RawMessage   `json:"label_id"`
 		LabelName   string            `json:"label_name"`
 		LabelDesc   string            `json:"label_desc"`
@@ -598,6 +626,8 @@ type playlistTagWire struct {
 	Count     json.RawMessage `json:"count"`
 	SongCount json.RawMessage `json:"song_count"`
 	Special   json.RawMessage `json:"special_count"`
+	// 实网响应是两层结构：父分类带 son[]，叶子只有 tag_id/tag_name/parent_id/sort。
+	Son []json.RawMessage `json:"son"`
 }
 
 func (t playlistTagWire) tag() PlaylistTag {

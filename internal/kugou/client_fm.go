@@ -237,10 +237,13 @@ type fmSong struct {
 	Cover      string          `json:"sizable_cover"`
 	AlbumCover string          `json:"album_sizable_cover"`
 	CoverAlt   string          `json:"cover"`
-	Hash320    string          `json:"hash_320"`
-	HashFLAC   string          `json:"hash_flac"`
-	Hash192    string          `json:"hash_192"`
-	AudioInfo  struct {
+	TransParam struct {
+		UnionCover string `json:"union_cover"`
+	} `json:"trans_param"`
+	Hash320   string `json:"hash_320"`
+	HashFLAC  string `json:"hash_flac"`
+	Hash192   string `json:"hash_192"`
+	AudioInfo struct {
 		Hash    string `json:"hash"`
 		Hash128 string `json:"hash_128"`
 		Hash320 string `json:"hash_320"`
@@ -276,7 +279,7 @@ func (s fmSong) song() Song {
 		mixID = audioID
 	}
 	album := strings.TrimSpace(firstText(s.AlbumName, s.AlbumInfo.Name))
-	cover := firstText(s.Cover, s.AlbumCover, s.CoverAlt, s.AlbumInfo.Sizeble, s.AlbumInfo.Cover)
+	cover := firstText(s.Cover, s.AlbumCover, s.CoverAlt, s.AlbumInfo.Sizeble, s.AlbumInfo.Cover, s.TransParam.UnionCover)
 	duration := flexibleDuration(s.TimeLength)
 	if duration == 0 {
 		duration = flexibleDuration(s.Timelen)

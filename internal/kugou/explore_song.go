@@ -47,6 +47,12 @@ type songWire struct {
 	Sizable    string `json:"sizable_cover"`
 	AlbumCover string `json:"album_cover"`
 
+	// TransParam 里的 union_cover 是部分端点（FM、榜单预览）唯一可用的封面，
+	// 形态为 http://imge.kugou.com/stdmusic/{size}/xxx.jpg。
+	TransParam struct {
+		UnionCover string `json:"union_cover"`
+	} `json:"trans_param"`
+
 	Song      json.RawMessage `json:"song"`
 	AudioInfo audioInfoWire   `json:"audio_info"`
 	Base      baseInfoWire    `json:"base"`
@@ -66,8 +72,13 @@ type audioInfoWire struct {
 	Duration   json.RawMessage `json:"duration"`
 	TimeLength json.RawMessage `json:"timelength"`
 	TimeLen    json.RawMessage `json:"timelen"`
-	FileSize   json.RawMessage `json:"filesize"`
-	Privilege  json.RawMessage `json:"privilege"`
+	// 榜单音频接口（/openapi/kmr/v2/rank/audio）只给分档时长。
+	Duration128  json.RawMessage `json:"duration_128"`
+	Duration320  json.RawMessage `json:"duration_320"`
+	DurationFlac json.RawMessage `json:"duration_flac"`
+	DurationHigh json.RawMessage `json:"duration_high"`
+	FileSize     json.RawMessage `json:"filesize"`
+	Privilege    json.RawMessage `json:"privilege"`
 }
 
 type baseInfoWire struct {
@@ -161,7 +172,15 @@ func (w songWire) song() Song {
 		w.AudioInfo.Duration, w.AudioInfo.TimeLength, w.AudioInfo.TimeLen,
 		w.Duration, w.TimeLength, w.TimeLen, w.TimeLength2,
 	))
-	cover := firstText(w.AlbumInfo.SizableCover, w.AlbumInfo.Cover, w.AlbumInfo.Img, w.Sizable, w.AlbumCover, w.Cover, w.Base.SizableCover, w.Base.Cover)
+	if duration == 0 {
+		// /openapi/kmr/v2/rank/audio 只给分档时长（duration_128/320/flac/high），
+		// 没有通用 duration/timelength；取任一档即可，同一首歌各档时长一致。
+		duration = flexibleDuration(firstRaw(
+			w.AudioInfo.Duration128, w.AudioInfo.Duration320,
+			w.AudioInfo.DurationFlac, w.AudioInfo.DurationHigh,
+		))
+	}
+	cover := firstText(w.AlbumInfo.SizableCover, w.AlbumInfo.Cover, w.AlbumInfo.Img, w.Sizable, w.AlbumCover, w.Cover, w.Base.SizableCover, w.Base.Cover, w.TransParam.UnionCover)
 
 	return Song{
 		Hash:       strings.TrimSpace(hash128),

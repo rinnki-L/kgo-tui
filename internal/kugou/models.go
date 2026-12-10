@@ -38,6 +38,9 @@ type Playlist struct {
 	Owner    string
 	Count    int
 	Own      bool
+	// CreatorGID 是收藏歌单原始作者的 global_collection_id（list_create_gid）。
+	// 收藏歌单的歌曲只能通过公开接口按这个 id 读取，用自己的 listid 会返回空列表。
+	CreatorGID string
 }
 
 // LyricRef 定位一首歌的歌词。

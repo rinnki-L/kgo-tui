@@ -95,6 +95,51 @@ func (c *Client) playlistPage(ctx context.Context, token, userID string, page in
 	return out, hasMore, nil
 }
 
+// otherPlaylistSongs 用公开接口读取他人/收藏歌单曲目。
+// 实网：必须用 list_create_gid（原始作者的 global_collection_id）+ 公开接口；
+// 用自己的 global_collection_id 或云歌单接口都会得到 0 条。
+func (c *Client) otherPlaylistSongs(ctx context.Context, globalID string, page int) ([]Song, bool, error) {
+	const pageSize = 30
+	globalID = strings.TrimSpace(globalID)
+	if globalID == "" {
+		return nil, false, fmt.Errorf("收藏歌单缺少原始 global_collection_id，无法读取歌曲")
+	}
+	resp, err := c.Do(ctx, &Request{
+		Method: http.MethodGet,
+		URL:    "/v2/get_other_list_file_nofilt",
+		Params: Params{
+			{Key: "global_collection_id", Value: globalID},
+			{Key: "page", Value: page},
+			{Key: "pagesize", Value: pageSize},
+			{Key: "begin_idx", Value: (page - 1) * pageSize},
+			{Key: "plat", Value: 1},
+			{Key: "type", Value: 1},
+			{Key: "mode", Value: 1},
+			{Key: "extend_fields", Value: "fav_count,audio_group"},
+		},
+		Sign:     SignAndroid,
+		ReadOnly: true,
+		Headers:  map[string]string{"x-router": "pubsongs.kugou.com"},
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("读取收藏歌单歌曲: %w", err)
+	}
+
+	items := rawList(resp.Envelope.Data, "songs")
+	out := make([]Song, 0, len(items))
+	for _, raw := range items {
+		var item playlistSongItem
+		if err := json.Unmarshal(raw, &item); err != nil {
+			continue
+		}
+		if song, ok := item.song(); ok {
+			out = append(out, song)
+		}
+	}
+	total := rawField(resp.Envelope.Data, "count")
+	return out, listHasMore(total, page, pageSize, len(items)), nil
+}
+
 // PlaylistSongs 读取我的歌单曲目（分页）。page 从 1 开始；hasMore 优先用
 // 响应 total/count，否则按整页判定。playlist.ListID 为空时直接报错，
 // 不拿 global_collection_id 冒充 listid（两者语义不同）。
@@ -114,6 +159,13 @@ func (c *Client) PlaylistSongs(ctx context.Context, playlist Playlist, page int)
 	listType := 0
 	if !playlist.Own {
 		listType = 1
+	}
+
+	// 收藏歌单（他人歌单）在 /v4/get_list_all_file_v3 下恒返回空列表（实网 count=0），
+	// 即使 listid/type/userid 都正确。只能走公开接口，并且要用原始作者的
+	// global_collection_id（list_create_gid），用自己的 id 同样为空。
+	if !playlist.Own && strings.TrimSpace(playlist.CreatorGID) != "" {
+		return c.otherPlaylistSongs(ctx, playlist.CreatorGID, page)
 	}
 
 	body, err := marshalJSONValue(Object{
@@ -483,6 +535,7 @@ type playlistItem struct {
 	Type         json.RawMessage `json:"type"`
 	Source       json.RawMessage `json:"source"`
 	MusicLibID   json.RawMessage `json:"musiclib_id"`
+	CreatorGID   json.RawMessage `json:"list_create_gid"`
 	IsDefault    json.RawMessage `json:"is_def"`
 	IsDefaultAlt json.RawMessage `json:"is_default"`
 	IsFavorite   json.RawMessage `json:"is_favorite"`
@@ -495,8 +548,9 @@ func (i playlistItem) playlist(userID string) (Playlist, bool) {
 		listID = listIDFromGlobal(globalID)
 	}
 	// 收藏专辑（source=2 / musiclib_id）混在同一列表里，v1 不接专辑。
+	// 实网普通歌单的 musiclib_id 是数字 0（不是缺失），必须按 0 视为无。
 	source := cloudInt64(i.Source)
-	if source == 2 || cloudString(i.MusicLibID) != "" {
+	if source == 2 || cloudInt64(i.MusicLibID) != 0 {
 		return Playlist{}, false
 	}
 	if listID == "" && globalID == "" {
@@ -541,13 +595,14 @@ func (i playlistItem) playlist(userID string) (Playlist, bool) {
 	}
 
 	return Playlist{
-		ID:       id,
-		ListID:   listID,
-		Name:     name,
-		CoverURL: cloudCover(cloudFirst(i.Pic, i.ImgURL, i.Cover)),
-		Owner:    strings.TrimSpace(cloudFirst(i.Nickname, i.CreateUser)),
-		Count:    int(count),
-		Own:      own,
+		ID:         id,
+		ListID:     listID,
+		Name:       name,
+		CoverURL:   cloudCover(cloudFirst(i.Pic, i.ImgURL, i.Cover)),
+		Owner:      strings.TrimSpace(cloudFirst(i.Nickname, i.CreateUser)),
+		Count:      int(count),
+		Own:        own,
+		CreatorGID: cloudString(i.CreatorGID),
 	}, true
 }
 

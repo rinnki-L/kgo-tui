@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestChartsFlattenChildren(t *testing.T) {
@@ -125,5 +126,46 @@ func TestChartsEmpty(t *testing.T) {
 	}
 	if charts == nil || len(charts) != 0 {
 		t.Fatalf("空榜单应返回非 nil 空切片，得到 %#v", charts)
+	}
+}
+
+// 实网 rank/list 没有 song_total，曲目数在 extra.resp.all_total；play_times 是
+// 播放次数，不能当曲目数（曾把 10708320 显示成「10708320 首」）。
+func TestChartsSongCountFromExtra(t *testing.T) {
+	server := serveFixture(t, "chart_list_live.json", nil)
+	defer server.Close()
+
+	charts, err := testClient(t, server.URL).Charts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(charts) != 1 {
+		t.Fatalf("榜单数 = %d", len(charts))
+	}
+	if charts[0].SongCount != 500 {
+		t.Errorf("SongCount = %d，期望 500（extra.resp.all_total）", charts[0].SongCount)
+	}
+}
+
+// 榜单音频接口只给分档时长（duration_128/320/flac/high），没有 duration/timelength。
+func TestChartSongsDurationFromPerQuality(t *testing.T) {
+	server := serveFixture(t, "chart_songs_live.json", nil)
+	defer server.Close()
+
+	songs, _, err := testClient(t, server.URL).ChartSongs(context.Background(), Chart{ID: "8888"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(songs) != 1 {
+		t.Fatalf("歌曲数 = %d", len(songs))
+	}
+	if songs[0].Duration != 211*time.Second {
+		t.Errorf("时长 = %v，期望 211s（来自 duration_128）", songs[0].Duration)
+	}
+	if songs[0].CoverURL != "https://imge.kugou.com/album/240/48086038.jpg" {
+		t.Errorf("封面 = %q", songs[0].CoverURL)
+	}
+	if songs[0].MaxQuality != QualityHiRes {
+		t.Errorf("音质 = %v，期望 HiRes（有 hash_high）", songs[0].MaxQuality)
 	}
 }

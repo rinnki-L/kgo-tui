@@ -139,6 +139,31 @@ func TestDiscoveryCardSingle(t *testing.T) {
 	}
 }
 
+// 3107（AI 免费听）卡片把歌曲放在 data.list，而不是 data.song_list；
+// 只读 song_list 会让这张卡片被当成空卡片。
+func TestDiscoveryCardSongsInList(t *testing.T) {
+	server := serveFixture(t, "discovery_card_list.json", nil)
+	defer server.Close()
+
+	card, err := testClient(t, server.URL).DiscoveryCard(context.Background(), 3107)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card.ID != 3107 || card.Title != "AI免费听" {
+		t.Fatalf("卡片 = %+v", card)
+	}
+	if len(card.Songs) != 1 {
+		t.Fatalf("歌曲数 = %d，期望 1（来自 data.list）", len(card.Songs))
+	}
+	song := card.Songs[0]
+	if song.Hash != "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" || song.Title != "AI 示例曲" || song.AudioID != "990000001" {
+		t.Errorf("歌曲映射 = %+v", song)
+	}
+	if song.Album != "AI 专辑" || song.CoverURL != "https://imge.kugou.com/stdmusic/240/ai.jpg" {
+		t.Errorf("专辑/封面 = %q/%q", song.Album, song.CoverURL)
+	}
+}
+
 func TestPlaylistTags(t *testing.T) {
 	var got *http.Request
 	var body map[string]any
@@ -168,6 +193,30 @@ func TestPlaylistTags(t *testing.T) {
 	}
 	if tags[1].ID != 2 || tags[1].Name != "流行" || tags[1].Count != 42 || tags[1].CoverURL != "https://imge.kugou.com/special/240/流行.jpg" {
 		t.Errorf("第二个分类 = %+v", tags[1])
+	}
+}
+
+// 实网 /pubsongs/v1/get_tags_by_type 是「父分类 + son[] 叶子」两层，data 本身是数组。
+// 只有叶子 id 能作为 CategoryPlaylists 的 categoryid；父 id 会返回空列表。
+func TestPlaylistTagsFlattensChildren(t *testing.T) {
+	server := serveFixture(t, "playlist_tags_tree.json", nil)
+	defer server.Close()
+
+	tags, err := testClient(t, server.URL).PlaylistTags(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) != 3 {
+		t.Fatalf("分类数 = %d，期望 3（2 个场景叶子 + 1 个语种叶子）", len(tags))
+	}
+	if tags[0].ID != 587 || tags[0].Name != "学习" || tags[0].Intro != "场景" {
+		t.Errorf("首个叶子 = %+v", tags[0])
+	}
+	if tags[1].ID != 660 || tags[1].Name != "工作" {
+		t.Errorf("第二个叶子 = %+v", tags[1])
+	}
+	if tags[2].ID != 1104 || tags[2].Name != "国语" || tags[2].Intro != "语种" {
+		t.Errorf("第三个叶子 = %+v", tags[2])
 	}
 }
 

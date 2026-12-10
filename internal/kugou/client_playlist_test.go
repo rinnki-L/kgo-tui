@@ -185,6 +185,65 @@ func TestPlaylistSongsMapsAndHasMore(t *testing.T) {
 	}
 }
 
+// 实网收藏歌单：/v4/get_list_all_file_v3 恒返回空列表，只能按原始作者的
+// list_create_gid 走公开接口 /v2/get_other_list_file_nofilt。
+func TestPlaylistSongsCollectedUsesCreatorGID(t *testing.T) {
+	var got *http.Request
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Clone(context.Background())
+		if r.URL.Path != "/v2/get_other_list_file_nofilt" {
+			t.Errorf("路径 = %q", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":1,"error_code":0,"data":{"count":566,"begin_idx":0,"songs":[
+			{"fileid":1392,"hash":"HASH-C","name":"收藏曲","singerinfo":[{"name":"歌手丙","id":1}],
+			 "album_id":"40112380","mixsongid":279810757,"timelen":212715,
+			 "albuminfo":{"name":"灰色のサーガ","id":40112380}}
+		]}}`)
+	}))
+	defer server.Close()
+
+	c := playlistLoginClient(t, server.URL)
+	collected := Playlist{
+		ID:         "collection_3_42_11_0",
+		ListID:     "11",
+		Name:       "收藏的歌单",
+		Own:        false,
+		CreatorGID: "collection_3_25230245_24_0",
+	}
+	songs, hasMore, err := c.PlaylistSongs(context.Background(), collected, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.URL.Query().Get("global_collection_id") != "collection_3_25230245_24_0" {
+		t.Errorf("global_collection_id = %q，应使用 CreatorGID", got.URL.Query().Get("global_collection_id"))
+	}
+	if got.Header.Get("x-router") != "pubsongs.kugou.com" {
+		t.Errorf("x-router = %q", got.Header.Get("x-router"))
+	}
+	if got.URL.Query().Get("begin_idx") != "0" || got.URL.Query().Get("type") != "1" {
+		t.Errorf("query = %v", got.URL.Query())
+	}
+	if len(songs) != 1 || songs[0].Title != "收藏曲" || songs[0].Hash != "HASH-C" {
+		t.Fatalf("歌曲 = %+v", songs)
+	}
+	if songs[0].AudioID != "279810757" || songs[0].FileID != "1392" || songs[0].Album != "灰色のサーガ" {
+		t.Errorf("歌曲映射 = %+v", songs[0])
+	}
+	if !hasMore {
+		t.Error("count=566 时第 1 页应还有下一页")
+	}
+
+	// 第 2 页的 begin_idx 必须是 30（服务端按 begin_idx 偏移，page 只是回显）。
+	if _, _, err := c.PlaylistSongs(context.Background(), collected, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got.URL.Query().Get("begin_idx") != "30" {
+		t.Errorf("第 2 页 begin_idx = %q，期望 30", got.URL.Query().Get("begin_idx"))
+	}
+}
+
 func TestPlaylistSongsRequiresListID(t *testing.T) {
 	c := playlistLoginClient(t, "https://gateway.invalid")
 	_, _, err := c.PlaylistSongs(context.Background(), Playlist{ID: "collection_3_42_1_1"}, 1)
@@ -379,6 +438,32 @@ func TestPlaylistDetailsMapsBatch(t *testing.T) {
 	}
 	if body["userid"].(float64) != 42 || body["token"] != "TOKEN-X" {
 		t.Errorf("详情请求体 = %v", body)
+	}
+}
+
+// 实网 /v3/get_list_info 与 /v7/get_all_list 的普通歌单带 musiclib_id=0（数字零），
+// 不是缺失字段；按「非空即专辑」判断会把所有歌单都过滤掉（曾导致详情恒为 0 条）。
+func TestPlaylistDetailsKeepsMusicLibIDZero(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"status":1,"error_code":0,"data":[
+			{"listid":2,"global_collection_id":"collection_3_42_2_1","name":"我喜欢的音乐",
+			 "count":215,"musiclib_id":0,"source":1,"type":0,"is_def":2,"list_create_userid":42},
+			{"listid":9001,"global_collection_id":"collection_3_42_9001_1","name":"某专辑",
+			 "count":9,"musiclib_id":5,"source":2,"type":1,"list_create_userid":42}
+		]}`)
+	}))
+	defer server.Close()
+
+	c := playlistLoginClient(t, server.URL)
+	lists, err := c.PlaylistDetails(context.Background(), []string{"collection_3_42_2_1", "collection_3_42_9001_1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lists) != 1 {
+		t.Fatalf("详情数 = %d，期望 1（musiclib_id=0 的歌单保留，musiclib_id=5 的专辑过滤）", len(lists))
+	}
+	if lists[0].Name != "我喜欢的音乐" || lists[0].Count != 215 || lists[0].ListID != "2" {
+		t.Errorf("详情映射 = %+v", lists[0])
 	}
 }
 

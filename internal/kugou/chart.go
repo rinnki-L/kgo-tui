@@ -165,6 +165,13 @@ type chartWire struct {
 	SongInfo     []json.RawMessage `json:"songinfo"`
 	Songs        []json.RawMessage `json:"songs"`
 	Children     []json.RawMessage `json:"children"`
+	// Extra.resp.all_total 是榜单实际曲目数（实网 rank/list 与 rank/info 都只给这里，
+	// song_total 常缺失）。play_times 是播放次数，不能当曲目数。
+	Extra struct {
+		Resp struct {
+			AllTotal json.RawMessage `json:"all_total"`
+		} `json:"resp"`
+	} `json:"extra"`
 }
 
 func (w chartWire) flatten(group string) []Chart {
@@ -199,7 +206,9 @@ func (w chartWire) chart(group string) Chart {
 	}
 	songTotal := rawInt64(w.SongTotal)
 	if songTotal == 0 {
-		songTotal = rawInt64(w.PlayTimes)
+		// 实网 song_total 缺失，曲目数在 extra.resp.all_total；
+		// play_times 是播放次数，不能回退到它（会把 10708320 当成曲目数）。
+		songTotal = rawInt64(w.Extra.Resp.AllTotal)
 	}
 	rankType := rawInt64(firstRaw(w.RankType, w.RankTypeAlt, w.Type))
 	return Chart{

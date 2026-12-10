@@ -1,0 +1,25 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": [
+    {
+      "tag_id": "5",
+      "tag_name": "场景",
+      "sort": "1",
+      "parent_id": "0",
+      "son": [
+        {"tag_id": "587", "tag_name": "学习", "parent_id": "5", "sort": "1"},
+        {"tag_id": "660", "tag_name": "工作", "parent_id": "5", "sort": "2"}
+      ]
+    },
+    {
+      "tag_id": "2",
+      "tag_name": "语种",
+      "sort": "2",
+      "parent_id": "0",
+      "son": [
+        {"tag_id": "1104", "tag_name": "国语", "parent_id": "2", "sort": "1"}
+      ]
+    }
+  ]
+}

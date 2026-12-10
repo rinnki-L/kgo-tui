@@ -34,9 +34,21 @@ func privURLServer(t *testing.T, fixtureName string, gotBody *map[string]any, go
 }
 
 func TestPrivURLRequestFields(t *testing.T) {
-	var body map[string]any
+	var bodies []map[string]any
 	var req *http.Request
-	server := privURLServer(t, "priv_url_plain.json", &body, &req)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req = r.Clone(context.Background())
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("读取请求体: %v", err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("解析请求体 %s: %v", raw, err)
+		}
+		bodies = append(bodies, out)
+		_, _ = w.Write(fixture(t, "priv_url_plain.json"))
+	}))
 	defer server.Close()
 
 	c := contentClient(t, server.URL)
@@ -60,6 +72,18 @@ func TestPrivURLRequestFields(t *testing.T) {
 		t.Error("多音质取链缺少 signature")
 	}
 
+	// 每档一次请求：qualities[] 数组只回第一条且 high 会漂移，所以按单值 quality 发。
+	if len(bodies) != 2 {
+		t.Fatalf("请求次数 = %d，期望 2（每档一次）", len(bodies))
+	}
+	if bodies[0]["quality"] != "320" || bodies[1]["quality"] != "flac" {
+		t.Errorf("逐次 quality = %v/%v，期望 320/flac", bodies[0]["quality"], bodies[1]["quality"])
+	}
+	if _, ok := bodies[0]["qualities"]; ok {
+		t.Error("不应再发送 qualities[] 数组（只回第一条，high 会漂移成 flac）")
+	}
+
+	body := bodies[0]
 	if body["area_code"] != "1" || body["behavior"] != "play" {
 		t.Errorf("基础字段 = %v/%v", body["area_code"], body["behavior"])
 	}
@@ -67,17 +91,12 @@ func TestPrivURLRequestFields(t *testing.T) {
 		t.Errorf("会话字段 = token=%v userid=%v vip=%v", body["token"], body["userid"], body["vip"])
 	}
 
-	qualities, _ := body["qualities"].([]any)
-	if len(qualities) != 2 || qualities[0] != "320" || qualities[1] != "flac" {
-		t.Errorf("qualities = %v，期望 [320 flac]", qualities)
-	}
-
 	resource, _ := body["resource"].(map[string]any)
 	if resource["hash"] != "abcdef0123456789abcdef0123456789" {
 		t.Errorf("resource.hash = %v（应小写）", resource["hash"])
 	}
-	if resource["album_audio_id"].(float64) != 282252819 {
-		t.Errorf("resource.album_audio_id = %v", resource["album_audio_id"])
+	if resource["album_audio_id"] != "282252819" {
+		t.Errorf("resource.album_audio_id = %v（实网要求字符串，数字会被判 20010）", resource["album_audio_id"])
 	}
 	if resource["type"] != "audio" || resource["page_id"].(float64) != 1 {
 		t.Errorf("resource = %v", resource)
@@ -96,8 +115,9 @@ func TestPrivURLRequestFields(t *testing.T) {
 		t.Errorf("tracker_param.key = %v，期望 %s", tracker["key"], wantKey)
 	}
 
+	// 两次响应都是同一份 fixture，按 quality 去重后应回到 5 条。
 	if len(entries) != 5 {
-		t.Fatalf("条目数 = %d，期望 5", len(entries))
+		t.Fatalf("条目数 = %d，期望 5（按 quality 去重）", len(entries))
 	}
 	first := entries[0]
 	if first.Quality != "128" || !first.Playable() || first.Format != "mp3" || first.BitRate != 128000 {
@@ -107,32 +127,71 @@ func TestPrivURLRequestFields(t *testing.T) {
 	if high.Quality != "high" || high.Format != "flac" || high.BitRate != 988000 {
 		t.Errorf("high 条目 = %+v（bitrate 应从 kbps 折算）", high)
 	}
-	if last := entries[4]; last.Playable() || last.Status != 0 || last.Privilege != 10 {
-		t.Errorf("viper_atmos 条目应不可用 = %+v", last)
+	if last := entries[4]; last.Playable() || last.Status != 0 || last.Privilege != 10 || !last.Paid {
+		t.Errorf("viper_atmos 条目应不可用且被判付费 = %+v", last)
+	}
+}
+
+// 实网可播条目 privilege 常是 8/10，同时 fail_process=0、pay_type=0、_msg 写
+// "Allow: the audio is free"。privilege>0 不能当付费标志，否则所有歌都被判 VIP。
+func TestPrivURLPrivilegeIsNotPaid(t *testing.T) {
+	body := `{"status":1,"error_code":0,"data":[
+		{"quality":"128","status":1,"privilege":10,"fail_process":0,"pay_type":0,
+		 "info":{"tracker_url":["https://fs.example/plain.mp3"],"extname":"mp3","bitrate":128}},
+		{"quality":"320","status":1,"privilege":8,"fail_process":0,"pay_type":3,
+		 "info":{"tracker_url":["https://fs.example/paid.mp3"],"extname":"mp3","bitrate":320}}
+	]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	defer server.Close()
+
+	entries, err := contentClient(t, server.URL).PrivURL(context.Background(), Song{Hash: "abc"}, Quality128, Quality320)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("条目数 = %d", len(entries))
+	}
+	if entries[0].Paid {
+		t.Errorf("privilege=10 + fail_process=0 + pay_type=0 不应判付费: %+v", entries[0])
+	}
+	if !entries[1].Paid {
+		t.Errorf("pay_type=3 应判付费: %+v", entries[1])
 	}
 }
 
 func TestPrivURLDefaultQualities(t *testing.T) {
-	var body map[string]any
-	server := privURLServer(t, "priv_url_plain.json", &body, nil)
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("读取请求体: %v", err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("解析请求体 %s: %v", raw, err)
+		}
+		bodies = append(bodies, out)
+		_, _ = w.Write(fixture(t, "priv_url_plain.json"))
+	}))
 	defer server.Close()
 
 	if _, err := contentClient(t, server.URL).PrivURL(context.Background(), Song{Hash: "abc"}); err != nil {
 		t.Fatal(err)
 	}
-	qualities, _ := body["qualities"].([]any)
 	want := []string{"128", "320", "flac", "high"}
-	if len(qualities) != len(want) {
-		t.Fatalf("默认 qualities = %v，期望 %v", qualities, want)
+	if len(bodies) != len(want) {
+		t.Fatalf("默认请求次数 = %d，期望 %d（每档一次）", len(bodies), len(want))
 	}
 	for i, q := range want {
-		if qualities[i] != q {
-			t.Errorf("默认 qualities[%d] = %v，期望 %s", i, qualities[i], q)
+		if bodies[i]["quality"] != q {
+			t.Errorf("默认第 %d 次 quality = %v，期望 %s", i, bodies[i]["quality"], q)
 		}
 	}
 	// 未登录时 userid 回落为 "0"。
-	if body["userid"] != "0" || body["token"] != "" {
-		t.Errorf("未登录会话 = userid=%v token=%v", body["userid"], body["token"])
+	if bodies[0]["userid"] != "0" || bodies[0]["token"] != "" {
+		t.Errorf("未登录会话 = userid=%v token=%v", bodies[0]["userid"], bodies[0]["token"])
 	}
 }
 

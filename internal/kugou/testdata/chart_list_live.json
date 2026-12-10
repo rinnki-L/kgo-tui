@@ -1,0 +1,27 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "info": [
+      {
+        "rankid": 8888,
+        "rankname": "酷狗TOP500",
+        "intro": "每日更新",
+        "imgurl": "https://imge.kugou.com/rank/{size}/8888.jpg",
+        "update_frequency": "每天",
+        "play_times": 10708320,
+        "ranktype": 2,
+        "classify": 1,
+        "extra": {
+          "resp": {
+            "all_total": 500,
+            "vip_total": 12
+          }
+        },
+        "songinfo": [
+          {"album_audio_id": 990486083, "name": "白日梦醒", "author": "周太初", "songname": "周太初 - 白日梦醒", "trans_param": {"union_cover": "http://imge.kugou.com/stdmusic/{size}/20261127/20261127150355779040.jpg"}}
+        ]
+      }
+    ]
+  }
+}
