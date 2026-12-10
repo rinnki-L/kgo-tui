@@ -107,9 +107,6 @@ func (m Model) renderContent(h int) string {
 	innerH := max(0, h-2)
 
 	title := m.page.Title()
-	if m.detail {
-		title += " · 详情"
-	}
 	switch m.page {
 	case PageDaily:
 		if n := len(m.daily.songs); n > 0 {
@@ -122,53 +119,51 @@ func (m Model) renderContent(h int) string {
 		case searchKindPlaylists:
 			title += " · 歌单"
 		}
+	case PagePlaylists:
+		if m.detail {
+			title = m.detailState.playlist.Name
+			if n := m.detailCount(); n > 0 || !m.detailState.loading {
+				title += fmt.Sprintf(" · 共 %d 首", n)
+			}
+		} else if n := len(m.playlists); n > 0 {
+			title += fmt.Sprintf(" · 共 %d 个", n)
+		}
 	}
 
 	lines := m.contentLines(innerW, innerH)
-	body := placeLines(lines, innerW, innerH, !m.listPage() && !m.detail)
+	center := !m.listPage() && m.page != PageSettings
+	body := placeLines(lines, innerW, innerH, center)
 	return m.panel(w, h, title, m.focus == FocusContent, body)
 }
 
 func (m Model) contentLines(innerW, innerH int) []string {
 	switch {
-	case m.detail:
-		return m.detailLines()
+	case m.page == PagePlaylists && m.detail && !m.listPage():
+		return m.playlistDetailStateLines()
 	case m.listPage():
 		return m.pageTableLines(innerW, innerH)
 	case m.page == PageDaily:
 		return m.dailyStateLines()
 	case m.page == PageSearch:
 		return m.searchStateLines()
+	case m.page == PagePlaylists:
+		return m.playlistsStateLines()
+	case m.page == PageSettings:
+		return m.settingsLines(innerW, innerH)
+	case m.page == PageAccount:
+		return m.accountLines(innerW, innerH)
 	case m.page.Phase2():
 		return []string{
 			m.page.Title() + " 未开放",
 			"这是 phase 2 目标页，v1 不提供半成品交互",
 			"按 1–8 切页 · ? 帮助",
 		}
-	case m.page == PageAccount:
-		return []string{
-			"未登录",
-			"F5 扫码登录（协议接入前为壳层）",
-			"按 1–8 切页 · ? 帮助",
-		}
 	default:
 		return []string{
-			"「" + m.page.Title() + "」壳层",
-			"页面业务待后续代理接入",
-			"按 1–8 切页 · ? 帮助",
+			"「" + m.page.Title() + "」",
+			"播放队列归下一波代理，当前不提供假数据",
+			"按 ? 查看键位 · 1–8 切页",
 		}
-	}
-}
-
-func (m Model) detailLines() []string {
-	st := m.contentState()
-	return []string{
-		m.styles.AccentBold.Render("「" + m.page.Title() + "」详情壳"),
-		"",
-		m.styles.Text.Render(fmt.Sprintf("第 %d 项 · 占位条目", st.sel+1)),
-		m.styles.Muted.Render("页面数据待波 3 接入"),
-		"",
-		m.styles.Muted.Render("Backspace / Esc / q 返回列表"),
 	}
 }
 
@@ -233,29 +228,69 @@ func (m Model) renderRight(h int) string {
 	innerH := max(0, h-2)
 
 	st := playerState(m.playback)
+	song := m.nowSong
 
 	state := "未在播放"
-	hint := "按 Space 开始假播放"
-	if st.Status == player.StatusPlaying {
-		state = "正在播放（假数据）"
-		hint = "按 Space 暂停"
+	hint := "在列表按 Enter 播放"
+	switch st.Status {
+	case player.StatusPlaying:
+		state = "正在播放"
+		hint = "Space 暂停 · i 沉浸页"
+	case player.StatusPaused:
+		state = "已暂停"
+		hint = "Space 继续 · i 沉浸页"
+	case player.StatusLoading:
+		state = "正在加载"
+		hint = "取地址/缓冲中…"
+	case player.StatusStalled:
+		state = "缓冲中"
+		hint = "网络不足，等待恢复"
+	case player.StatusError:
+		state = "播放失败"
+		hint = "Enter 重试 · n 换一首（待接入）"
+	}
+
+	title := "未在播放"
+	if song.Title != "" {
+		title = song.Title
+	}
+	artist := "—"
+	if len(song.Artists) > 0 {
+		artist = artistLine(song)
+	}
+	album := ""
+	if song.Album != "" {
+		album = song.Album
+	}
+
+	cache := ""
+	if st.Status != player.StatusIdle && st.Duration > 0 {
+		cache = fmt.Sprintf("缓冲 %d%%", int(float64(st.Buffered)/float64(st.Duration)*100))
+	}
+	if cache == "" && st.Status == player.StatusIdle {
+		cache = "选择歌曲后显示歌手/专辑与歌词"
 	}
 
 	lines := []string{
 		"",
-		"   ┌────────┐",
-		"   │ 封面占位 │",
-		"   └────────┘",
+		"  ╭────────╮",
+		"  │ ♪ 封面 │",
+		"  ╰────────╯",
 		"",
-		m.styles.Bold.Render(state),
-		m.styles.Muted.Render(hint),
+		m.styles.Bold.Render(fit(title, max(1, innerW-2))),
+		m.styles.Muted.Render(fit(artist, max(1, innerW-2))),
+		m.styles.Faint.Render(fit(album, max(1, innerW-2))),
+		"",
+		m.styles.Playing.Render(fit(state, innerW)),
+		m.styles.Muted.Render(fit(hint, innerW)),
+		m.styles.Faint.Render(fit(cache, innerW)),
 		"",
 		m.styles.Faint.Render(strings.Repeat("─", max(0, innerW-2))),
 		"",
 		m.styles.Muted.Render("歌词"),
-		m.styles.Faint.Render("暂无歌词"),
+		m.styles.Faint.Render("暂无歌词 · 歌词窗口待接线"),
 		"",
-		m.styles.Faint.Render("双击右侧栏进入沉浸页"),
+		m.styles.Faint.Render("双击右侧栏 / i 进入沉浸页"),
 	}
 	return m.panel(w, h, "正在播放", false, placeLines(lines, innerW, innerH, true))
 }
@@ -279,7 +314,10 @@ func (m Model) bottomLines(innerW int) []string {
 	right := "图片: " + m.imageDisplay() + " (p)  ? 帮助"
 	left2 := st.Status.String() + " · " + m.status
 	if st.Status == player.StatusIdle {
-		left2 = "未在播放 · 按 Space 播放（假数据） · " + m.status
+		left2 = "未在播放 · 列表按 Enter 播放 · " + m.status
+	} else if st.Buffered > 0 && st.Duration > 0 && st.Buffered < st.Duration {
+		left2 = st.Status.String() + fmt.Sprintf(" · 缓冲 %d%%", int(float64(st.Buffered)/float64(st.Duration)*100)) +
+			" · " + m.status
 	}
 	gap := innerW - lipgloss.Width(left2) - lipgloss.Width(right) - 2
 	if gap < 1 {
@@ -326,15 +364,18 @@ func (m Model) bottomLine1(innerW int, st player.PlayerState) (string, bottomGeo
 		icon = "◌"
 	}
 	name := "未在播放"
-	if st.Status != player.StatusIdle {
-		name = "示例曲目（假数据）"
+	if m.nowSong.Title != "" {
+		name = m.nowSong.Title
+		if a := artistLine(m.nowSong); a != "" {
+			name += " — " + a
+		}
 	}
 	left := " " + icon + " " + name
 	pos := fmtTime(st.Position)
 	dur := fmtTime(st.Duration)
 
 	volLabel := fmt.Sprintf("音量 %.0f%%", st.Volume*100)
-	volInfo := "    " + volLabel + "   " + "320K"
+	volInfo := "    " + volLabel + "   " + qualityLabel(m.quality)
 	showVolInfo := innerW >= 70
 	volReserve := 0
 	if showVolInfo {
@@ -342,12 +383,20 @@ func (m Model) bottomLine1(innerW int, st player.PlayerState) (string, bottomGeo
 	}
 
 	line := left
+	maxLeft := innerW
+	if showVolInfo {
+		maxLeft = innerW - volReserve
+	}
+	// 歌名优先，空间不足时截歌名与歌手。
+	if lipgloss.Width(line) > maxLeft-1 {
+		line = truncateText(line, max(1, maxLeft-1))
+	}
 	if innerW >= 50 {
-		barW := innerW - lipgloss.Width(left) - lipgloss.Width(pos) - lipgloss.Width(dur) - 4 - volReserve
+		barW := innerW - lipgloss.Width(line) - lipgloss.Width(pos) - lipgloss.Width(dur) - 4 - volReserve
 		if barW >= 12 {
 			bar := progressBar(barW, st.Position, st.Duration)
 			g.hasBar = true
-			g.barX = lipgloss.Width(left) + 1 + lipgloss.Width(pos) + 1
+			g.barX = lipgloss.Width(line) + 1 + lipgloss.Width(pos) + 1
 			g.barW = barW
 			line += " " + pos + " " + bar + " " + dur
 		} else {
@@ -381,16 +430,36 @@ func modalButtonLabels(mod Modal) ([2]string, bool) {
 		return [2]string{"搜索", "取消"}, true
 	case ModalLogin:
 		return [2]string{"去登录", "取消"}, true
+	case ModalLogout:
+		return [2]string{"取消", "退出登录"}, true
+	case ModalDeleteSong:
+		return [2]string{"取消", "删除"}, true
+	case ModalPlaylistPick:
+		return [2]string{"加入", "取消"}, true
 	}
 	return [2]string{}, false
 }
 
 // modalButtonRow 是按钮行在弹窗内部的行号（从顶边框下一行起）。
 func modalButtonRow(mod Modal) int {
-	if mod.Kind == ModalSearch {
+	switch mod.Kind {
+	case ModalQuit, ModalLogin:
+		return 2
+	case ModalSearch, ModalLogout, ModalDeleteSong, ModalPlaylistPick:
 		return 3
 	}
 	return 2
+}
+
+// modalLineCount 与 renderModalBox 的行数一致，供居中与按钮命中共享。
+func modalLineCount(mod Modal) int {
+	switch mod.Kind {
+	case ModalQuit:
+		return 3
+	case ModalLogin:
+		return 4
+	}
+	return 5
 }
 
 // modalRect 与 overlayModal 使用同一套居中几何，供鼠标命中查表。
@@ -402,15 +471,7 @@ func (m Model) modalRect(mod Modal) (x, y, w, h int) {
 	if w < 8 {
 		w = max(4, m.width-2)
 	}
-	lines := 5
-	switch mod.Kind {
-	case ModalQuit:
-		lines = 3
-	case ModalSearch:
-		lines = 5
-	case ModalLogin:
-		lines = 4
-	}
+	lines := modalLineCount(mod)
 	h = lines + 2
 	x = max(0, (m.width-w)/2)
 	y = max(0, (m.height-h)/2)
@@ -492,6 +553,42 @@ func (m Model) renderModalBox(mod Modal, w int) string {
 			pad("", bg),
 			buttonRow("去登录", "取消", mod.Focus == 0),
 			pad("F5 扫码 · Esc 取消并留在当前页", m.stylesForBG(bg)),
+		}
+	case ModalLogout:
+		title = "退出登录"
+		lines = []string{
+			pad("退出登录将清空："+mod.Text, textBG),
+			pad("", bg),
+			pad("", bg),
+			buttonRow("取消", "退出登录", mod.Focus == 0),
+			pad("Esc 取消 · 正在播放的在线曲目不受影响", m.stylesForBG(bg)),
+		}
+	case ModalDeleteSong:
+		title = "删除曲目"
+		lines = []string{
+			pad("确定从歌单删除这首曲目？", textBG),
+			pad(mod.Text, m.stylesForBG(bg)),
+			pad("", bg),
+			buttonRow("取消", "删除", mod.Focus == 0),
+			pad("只删除所选条目 · 重名曲目不会一起删除", m.stylesForBG(bg)),
+		}
+	case ModalPlaylistPick:
+		title = "加入歌单"
+		targets := m.pickerTargets()
+		targetName := "—"
+		if len(targets) > 0 {
+			idx := mod.Picker
+			if idx < 0 || idx >= len(targets) {
+				idx = 0
+			}
+			targetName = targets[idx].Name
+		}
+		lines = []string{
+			pad("曲目："+truncateText(mod.Text, max(1, innerW-4)), textBG),
+			pad("目标歌单：‹ "+truncateText(targetName, max(1, innerW-14))+" ›（↑/↓ 切换）", accentBG),
+			pad("", bg),
+			buttonRow("加入", "取消", mod.Focus == 0),
+			pad("Enter 加入 · Esc 取消", m.stylesForBG(bg)),
 		}
 	default:
 		title = "快捷键"

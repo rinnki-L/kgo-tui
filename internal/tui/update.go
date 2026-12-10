@@ -49,6 +49,44 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.onFavoriteMsg(msg)
 		return m, nil
 
+	case playlistsMsg:
+		m.onPlaylistsMsg(msg)
+		return m, nil
+
+	case playlistSongsMsg:
+		return m, m.onPlaylistSongsMsg(msg)
+
+	case playlistMetaMsg:
+		m.onPlaylistMetaMsg(msg)
+		return m, nil
+
+	case addSongMsg:
+		m.onAddSongMsg(msg)
+		return m, nil
+
+	case removeSongMsg:
+		return m, m.onRemoveSongMsg(msg)
+
+	case profileMsg:
+		m.onProfileMsg(msg)
+		return m, nil
+
+	case qrStartMsg:
+		return m, m.onQRStartMsg(msg)
+
+	case qrPollTickMsg:
+		return m, m.onQRPollTickMsg(msg)
+
+	case qrPollMsg:
+		return m, m.onQRPollMsg(msg)
+
+	case logoutMsg:
+		m.onLogoutMsg(msg)
+		return m, nil
+
+	case settingsSavedMsg:
+		return m, m.onSettingsSavedMsg(msg)
+
 	case mouseActionMsg:
 		return m.handleMouse(msg)
 	}
@@ -70,6 +108,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// 2) 沉浸播放页优先于全局键与数字切页。
 	if m.immersive {
 		return m.handleImmersiveKey(msg)
+	}
+
+	// 账号页的扫码轮询取消优先于退出确认：Esc/q 只停轮询。
+	if m.page == PageAccount && m.qr.active && (k == "esc" || k == "q") {
+		m.cancelQR()
+		return m, nil
 	}
 
 	// 3) 返回栈：Esc / Backspace / q 调用同一套返回逻辑。
@@ -123,50 +167,86 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.focus == FocusNavigation {
 			m.navIdx--
 			m.clampNav()
-		} else {
-			m.moveContent(-1)
+			return m, nil
 		}
-		return m, nil
+		if m.page == PageSettings {
+			if m.settingsCursor > 0 {
+				m.settingsCursor--
+			}
+			return m, nil
+		}
+		m.moveContent(-1)
+		return m, m.maybeLoadMore()
 	case "down", "j":
 		if m.focus == FocusNavigation {
 			m.navIdx++
 			m.clampNav()
-		} else {
-			m.moveContent(1)
+			return m, nil
 		}
-		return m, nil
+		if m.page == PageSettings {
+			if m.settingsCursor < settingsRows-1 {
+				m.settingsCursor++
+			}
+			return m, nil
+		}
+		m.moveContent(1)
+		return m, m.maybeLoadMore()
 
 	case "pgup":
 		m.moveContent(-12)
-		return m, nil
+		return m, m.maybeLoadMore()
 	case "pgdown":
 		m.moveContent(12)
-		return m, nil
+		return m, m.maybeLoadMore()
 	case "home":
 		m.moveContent(-1 << 20)
 		return m, nil
 	case "end":
 		m.moveContent(1 << 20)
-		return m, nil
+		return m, m.maybeLoadMore()
 
 	case "enter":
 		if m.focus == FocusNavigation {
 			m.switchPage(Page(m.navIdx + 1))
 			m.focus = FocusContent
 			m.setPageStatus()
-			return m, nil
+			return m, m.pageEntryCmd()
 		}
 		switch m.page {
 		case PageDaily, PageSearch:
 			return m, m.playSelected()
+		case PagePlaylists:
+			if m.detail {
+				return m, m.playSelected()
+			}
+			return m, m.openSelectedPlaylist()
+		case PageSettings:
+			return m, m.adjustSettings(1)
+		case PageAccount:
+			if m.auth != authLoggedIn {
+				return m, m.startQR()
+			}
+			return m, m.reloadProfile()
 		}
-		m.openDetail()
+		m.status = "当前页没有可打开的项目"
 		return m, nil
 
 	case "left", "h":
+		if m.page == PageSettings {
+			return m, m.adjustSettings(-1)
+		}
 		m.seek(-10 * time.Second)
 		return m, nil
-	case "right", "l":
+	case "right":
+		if m.page == PageSettings {
+			return m, m.adjustSettings(1)
+		}
+		m.seek(10 * time.Second)
+		return m, nil
+	case "l":
+		if m.page == PageSettings {
+			return m, m.adjustSettings(1)
+		}
 		m.seek(10 * time.Second)
 		return m, nil
 
@@ -185,29 +265,58 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.reloadDaily()
 		case PageSearch:
 			return m, m.rerunSearch()
+		case PagePlaylists:
+			if m.detail {
+				return m, m.reloadDetail()
+			}
+			return m, m.reloadPlaylists()
+		case PageSettings:
+			m.settingsEnterStatus()
+			return m, nil
+		case PageAccount:
+			if m.auth == authLoggedIn {
+				return m, m.reloadProfile()
+			}
+			return m, m.startQR()
 		}
-		m.status = "已刷新（页面数据待后续代理接入）"
+		m.status = "当前页没有可刷新的数据 · 按 ? 查看键位"
 		return m, nil
 	case "c":
-		if m.page == PageDaily || m.page == PageSearch {
+		if m.page == PageDaily || m.page == PageSearch || (m.page == PagePlaylists && m.detail) {
 			return m, m.toggleFavorite()
 		}
 		m.status = "当前页没有可收藏的歌曲"
 		return m, nil
 	case "a":
-		if m.page == PageDaily || m.page == PageSearch {
+		if m.page == PageDaily || m.page == PageSearch || (m.page == PagePlaylists && m.detail) {
 			m.insertNext()
 			return m, nil
 		}
 		m.status = "当前页没有可插入队列的歌曲"
 		return m, nil
 	case "g":
-		if m.page == PageDaily || m.page == PageSearch {
+		if m.page == PageDaily || m.page == PageSearch || (m.page == PagePlaylists && m.detail) {
 			m.status = "歌手页未开放（phase 2）· 可用 / 搜索歌手名"
 			return m, nil
 		}
 		m.status = "歌手页未开放（phase 2）"
 		return m, nil
+	case "f":
+		if m.page == PagePlaylists && m.detail {
+			m.openPlaylistPicker()
+			return m, nil
+		}
+		m.status = "f 仅在歌单详情把曲目加入其他歌单"
+		return m, nil
+	case "x", "delete":
+		if m.page == PagePlaylists && m.detail {
+			m.requestRemoveSong()
+			return m, nil
+		}
+		m.status = "当前页没有可移除项 · x 仅在歌单详情可用"
+		return m, nil
+	case "s":
+		return m, m.toggleShuffleShortcut()
 	case "v":
 		if m.page == PageSearch {
 			m.toggleSearchKind()
@@ -216,21 +325,23 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "v 仅在搜索页切换歌曲/歌单"
 		return m, nil
 	case "n", "b":
-		m.status = "队列尚未接入（波 3）"
+		m.status = "队列切歌尚未接入（下一波）· 可在列表按 Enter 起播"
 		return m, nil
 	case "p":
-		m.cycleImageProtocol()
-		return m, nil
+		return m, m.cycleImageProtocolSetting()
 	case "f5":
 		m.switchPage(PageAccount)
 		m.focus = FocusContent
-		m.status = "扫码登录尚未接入（壳层）"
-		return m, nil
+		if m.auth == authLoggedIn {
+			m.status = "已登录 · F9/L 退出登录 · r 刷新资料"
+			return m, m.reloadProfile()
+		}
+		return m, m.startQR()
 	case "f6":
 		m.status = "短信登录暂未开放（phase 2）"
 		return m, nil
-	case "f9":
-		m.status = "未登录，无需退出（壳层）"
+	case "f9", "L":
+		m.requestLogout()
 		return m, nil
 	}
 
@@ -239,6 +350,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.switchPage(Page(int(k[0] - '0')))
 		m.focus = FocusContent
 		m.setPageStatus()
+		return m, m.pageEntryCmd()
 	}
 	return m, nil
 }
@@ -315,7 +427,66 @@ func (m Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.modals = m.modals[:len(m.modals)-1]
 			m.switchPage(PageAccount)
 			m.focus = FocusContent
-			m.status = "扫码登录未接入（账号页归后续代理）· F5 扫码"
+			return m, m.startQR()
+		}
+
+	case ModalLogout:
+		switch k {
+		case "y", "Y":
+			return m, m.confirmLogout()
+		case "n", "N", "esc", "q":
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消退出登录"
+		case "tab", "left", "right", "shift+tab":
+			top.Focus ^= 1
+		case "enter":
+			if top.Focus == 1 {
+				return m, m.confirmLogout()
+			}
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消退出登录"
+		}
+
+	case ModalDeleteSong:
+		switch k {
+		case "y", "Y":
+			return m, m.confirmRemoveSong()
+		case "n", "N", "esc", "q":
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消删除"
+		case "tab", "left", "right", "shift+tab":
+			top.Focus ^= 1
+		case "enter":
+			if top.Focus == 1 {
+				return m, m.confirmRemoveSong()
+			}
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消删除"
+		}
+
+	case ModalPlaylistPick:
+		targets := m.pickerTargets()
+		switch k {
+		case "esc", "q":
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消加入歌单"
+		case "up", "k":
+			if top.Picker > 0 {
+				top.Picker--
+			}
+		case "down", "j":
+			if top.Picker < len(targets)-1 {
+				top.Picker++
+			}
+		case "enter":
+			return m, m.confirmPlaylistPick()
+		case "tab", "left", "right", "shift+tab":
+			// 单列列表不需要按钮焦点，Tab 与方向键同语义。
+			if k == "down" || k == "right" {
+				if top.Picker < len(targets)-1 {
+					top.Picker++
+				}
+			}
 		}
 	}
 	return m, nil
@@ -430,6 +601,7 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 			m.clampNav()
 		case hitContentItem:
 			m.moveContent(dir * 3)
+			return m, m.maybeLoadMore()
 		case hitPlayPause, hitProgress, hitVolume, hitHelp:
 			m.adjustVolume(float64(dir) * 0.05)
 		case hitRightPane:
@@ -447,6 +619,7 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 		m.switchPage(Page(msg.index + 1))
 		m.focus = FocusNavigation
 		m.setPageStatus()
+		return m, m.pageEntryCmd()
 	case hitContentItem:
 		m.focus = FocusContent
 		if m.listPage() {
@@ -462,10 +635,14 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 					if m.search.kind == searchKindSongs {
 						return m, m.playSelected()
 					}
-					m.status = "歌单详情归下一代理 · 本波只展示歌单结果"
+					m.status = "歌单结果暂不支持直接打开 · 按 5 进入我的歌单"
 					return m, nil
+				case PagePlaylists:
+					if m.detail {
+						return m, m.playSelected()
+					}
+					return m, m.openSelectedPlaylist()
 				}
-				m.openDetail()
 			}
 		}
 	case hitRightPane:
@@ -523,21 +700,6 @@ func (m *Model) moveContent(delta int) {
 	m.clampContent(m.contentInnerHeight())
 }
 
-func (m *Model) openDetail() {
-	if m.detail {
-		return
-	}
-	if !m.listPage() {
-		m.status = "当前页没有可打开的列表项 · 按 ? 查看键位"
-		return
-	}
-	m.pushBack()
-	st := m.contentState()
-	m.detail = true
-	m.focus = FocusContent
-	m.status = fmt.Sprintf("已打开「%s」第 %d 项详情壳 · Backspace / Esc / q 返回", m.page.Title(), st.sel+1)
-}
-
 func (m *Model) togglePlay() tea.Cmd {
 	if m.playback == nil {
 		m.status = "未装配播放器 · 按 1–8 切页"
@@ -592,23 +754,6 @@ func (m *Model) adjustVolume(delta float64) {
 	m.setVolume(m.playback.State().Volume + delta)
 }
 
-var imageProtocols = []string{"自动", "Kitty", "iTerm2", "Sixel", "半块", "关闭"}
-
-func (m *Model) cycleImageProtocol() {
-	if m.imageProtocol == "" {
-		m.imageProtocol = "自动"
-	}
-	idx := 0
-	for i, p := range imageProtocols {
-		if p == m.imageProtocol {
-			idx = i
-			break
-		}
-	}
-	m.imageProtocol = imageProtocols[(idx+1)%len(imageProtocols)]
-	m.status = "图片协议偏好：" + m.imageProtocol + "（下次启动生效）"
-}
-
 // submitSearchModal 从栈顶搜索弹窗提交；空关键词留在弹窗内。
 func (m *Model) submitSearchModal() tea.Cmd {
 	if len(m.modals) == 0 {
@@ -652,10 +797,28 @@ func (m *Model) activateTopModal(button int) tea.Cmd {
 		if button == 0 {
 			m.switchPage(PageAccount)
 			m.focus = FocusContent
-			m.status = "扫码登录未接入（账号页归后续代理）· F5 扫码"
-		} else {
-			m.status = "已取消 · 停留在" + m.page.Title()
+			return m.startQR()
 		}
+		m.status = "已取消 · 停留在" + m.page.Title()
+	case ModalLogout:
+		if button == 1 {
+			return m.confirmLogout()
+		}
+		m.modals = m.modals[:len(m.modals)-1]
+		m.status = "已取消退出登录"
+	case ModalDeleteSong:
+		if button == 1 {
+			return m.confirmRemoveSong()
+		}
+		m.modals = m.modals[:len(m.modals)-1]
+		m.status = "已取消删除"
+	case ModalPlaylistPick:
+		if button == 1 {
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消加入歌单"
+			return nil
+		}
+		return m.confirmPlaylistPick()
 	}
 	return nil
 }

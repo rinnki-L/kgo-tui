@@ -1,0 +1,311 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/rinnki-L/kgo-tui/internal/kugou"
+)
+
+// waveAPI 是波 3 测试用的可编排假数据层：歌单分页、写操作失败、
+// 扫码状态序列与退出登录都可在测试里设定，不访问网络。
+type waveAPI struct {
+	mu sync.Mutex
+
+	loggedIn  bool
+	playlists []kugou.Playlist
+	songs     map[string][]kugou.Song // key: playlist ID
+	daily     []kugou.Song
+	pageSize  int
+
+	addErr, removeErr, favErr, urlErr, listErr, songsErr error
+
+	qrStates  []kugou.LoginState
+	qrPolls   int
+	qrKeySeq  int
+	qrCurrent string
+
+	logoutCalls int
+	addCalls    []string // 目标歌单 ListID
+	removeCalls []string // 被删曲目 Hash
+}
+
+var (
+	_ kugou.MusicAPI     = (*waveAPI)(nil)
+	_ playlistDetailsAPI = (*waveAPI)(nil)
+	_ logoutAPI          = (*waveAPI)(nil)
+)
+
+func newWaveAPI(nPlaylists, nSongs int) *waveAPI {
+	api := &waveAPI{
+		loggedIn: true,
+		songs:    map[string][]kugou.Song{},
+		pageSize: 2,
+		qrStates: []kugou.LoginState{{Status: kugou.LoginWaiting}},
+	}
+	for i := 0; i < nPlaylists; i++ {
+		id := fmt.Sprintf("g%d", i)
+		pl := kugou.Playlist{
+			ID: id, ListID: fmt.Sprintf("l%d", i),
+			Name: fmt.Sprintf("测试歌单 %02d", i+1), Owner: "我",
+			Count: nSongs, Own: true,
+		}
+		api.playlists = append(api.playlists, pl)
+		for j := 0; j < nSongs; j++ {
+			api.songs[id] = append(api.songs[id], kugou.Song{
+				Hash:     fmt.Sprintf("%s-h%d", id, j),
+				FileID:   fmt.Sprintf("%d%02d", i+1, j+1),
+				Title:    fmt.Sprintf("曲目 %02d", j+1),
+				Artists:  []string{"测试歌手"},
+				Album:    "测试专辑",
+				Duration: time.Duration(3+j) * time.Minute,
+			})
+		}
+	}
+	api.daily = api.songs["g0"]
+	return api
+}
+
+func (a *waveAPI) setLogin(loggedIn bool) {
+	a.mu.Lock()
+	a.loggedIn = loggedIn
+	a.mu.Unlock()
+}
+
+func (a *waveAPI) setQRStates(states ...kugou.LoginState) {
+	a.mu.Lock()
+	a.qrStates = states
+	a.qrPolls = 0
+	a.mu.Unlock()
+}
+
+func (a *waveAPI) addPlaylist(pl kugou.Playlist, songs []kugou.Song) {
+	a.mu.Lock()
+	a.playlists = append(a.playlists, pl)
+	a.songs[pl.ID] = append([]kugou.Song(nil), songs...)
+	a.mu.Unlock()
+}
+
+func (a *waveAPI) setListErr(err error) {
+	a.mu.Lock()
+	a.listErr = err
+	a.mu.Unlock()
+}
+
+func (a *waveAPI) setAddErr(err error) {
+	a.mu.Lock()
+	a.addErr = err
+	a.mu.Unlock()
+}
+
+func (a *waveAPI) setFavErr(err error) {
+	a.mu.Lock()
+	a.favErr = err
+	a.mu.Unlock()
+}
+
+func (a *waveAPI) setSongsErr(err error) {
+	a.mu.Lock()
+	a.songsErr = err
+	a.mu.Unlock()
+}
+
+func (a *waveAPI) logoutCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.logoutCalls
+}
+
+func (a *waveAPI) lastAdd() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.addCalls) == 0 {
+		return ""
+	}
+	return a.addCalls[len(a.addCalls)-1]
+}
+
+func (a *waveAPI) lastRemove() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.removeCalls) == 0 {
+		return ""
+	}
+	return a.removeCalls[len(a.removeCalls)-1]
+}
+
+func (a *waveAPI) Search(ctx context.Context, keyword string, page int) ([]kugou.Song, bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]kugou.Song(nil), a.daily...), false, nil
+}
+
+func (a *waveAPI) SearchPlaylists(_ context.Context, _ string, page int) ([]kugou.Playlist, bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]kugou.Playlist(nil), a.playlists...), false, nil
+}
+
+func (a *waveAPI) SongURL(_ context.Context, song kugou.Song, _ kugou.Quality) (kugou.AudioSource, error) {
+	a.mu.Lock()
+	err := a.urlErr
+	a.mu.Unlock()
+	if err != nil {
+		return kugou.AudioSource{}, err
+	}
+	return kugou.AudioSource{
+		URL: "https://example.invalid/" + song.Hash + ".mp3", Format: "mp3",
+		ExpiresAt: time.Now().Add(10 * time.Minute), Size: 1 << 20,
+	}, nil
+}
+
+func (a *waveAPI) Lyric(context.Context, kugou.LyricRef) ([]kugou.LyricLine, error) {
+	return nil, nil
+}
+
+func (a *waveAPI) DailySongs(context.Context) ([]kugou.Song, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.loggedIn {
+		return nil, kugou.ErrNotLoggedIn
+	}
+	return append([]kugou.Song(nil), a.daily...), nil
+}
+
+func (a *waveAPI) Playlists(context.Context) ([]kugou.Playlist, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.loggedIn {
+		return nil, kugou.ErrNotLoggedIn
+	}
+	if a.listErr != nil {
+		return nil, a.listErr
+	}
+	return append([]kugou.Playlist(nil), a.playlists...), nil
+}
+
+func (a *waveAPI) PlaylistSongs(_ context.Context, pl kugou.Playlist, page int) ([]kugou.Song, bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.loggedIn {
+		return nil, false, kugou.ErrNotLoggedIn
+	}
+	if a.songsErr != nil {
+		return nil, false, a.songsErr
+	}
+	songs := a.songs[pl.ID]
+	if page < 1 {
+		page = 1
+	}
+	start := (page - 1) * a.pageSize
+	if start >= len(songs) {
+		return nil, false, nil
+	}
+	end := start + a.pageSize
+	if end > len(songs) {
+		end = len(songs)
+	}
+	return append([]kugou.Song(nil), songs[start:end]...), end < len(songs), nil
+}
+
+func (a *waveAPI) PlaylistDetails(_ context.Context, ids []string) ([]kugou.Playlist, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]kugou.Playlist, 0, len(ids))
+	for _, id := range ids {
+		for _, pl := range a.playlists {
+			if pl.ID == id {
+				out = append(out, pl)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (a *waveAPI) AddSongs(_ context.Context, playlistID string, songs []kugou.Song) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.loggedIn {
+		return kugou.ErrNotLoggedIn
+	}
+	if a.addErr != nil {
+		return a.addErr
+	}
+	a.addCalls = append(a.addCalls, playlistID)
+	for i := range a.playlists {
+		if a.playlists[i].ListID == playlistID {
+			a.playlists[i].Count += len(songs)
+		}
+	}
+	return nil
+}
+
+func (a *waveAPI) RemoveSongs(_ context.Context, playlistID string, songs []kugou.Song) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.loggedIn {
+		return kugou.ErrNotLoggedIn
+	}
+	if a.removeErr != nil {
+		return a.removeErr
+	}
+	if len(songs) > 0 {
+		a.removeCalls = append(a.removeCalls, songs[0].Hash)
+	}
+	return nil
+}
+
+func (a *waveAPI) Favorite(_ context.Context, _ kugou.Song, _ bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.favErr
+}
+
+func (a *waveAPI) Profile(context.Context) (kugou.User, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.loggedIn {
+		return kugou.User{}, kugou.ErrNotLoggedIn
+	}
+	return kugou.User{Nickname: "测试用户", UserID: "90001", VIPType: "概念版 VIP"}, nil
+}
+
+func (a *waveAPI) LoginQR(context.Context) (kugou.QRChallenge, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.qrKeySeq++
+	a.qrCurrent = fmt.Sprintf("fake-qr-key-%06d", a.qrKeySeq)
+	return kugou.QRChallenge{
+		Key:       a.qrCurrent,
+		URL:       "https://kugou.example/login?qrcode=" + a.qrCurrent,
+		ExpiresAt: time.Now().Add(2 * time.Minute),
+	}, nil
+}
+
+func (a *waveAPI) LoginQRPoll(_ context.Context, key string) (kugou.LoginState, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.qrPolls++
+	if len(a.qrStates) == 0 {
+		return kugou.LoginState{Status: kugou.LoginWaiting}, nil
+	}
+	idx := a.qrPolls - 1
+	if idx >= len(a.qrStates) {
+		idx = len(a.qrStates) - 1
+	}
+	state := a.qrStates[idx]
+	if state.Status == kugou.LoginOK {
+		a.loggedIn = true
+	}
+	return state, nil
+}
+
+func (a *waveAPI) Logout() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.logoutCalls++
+	a.loggedIn = false
+	return nil
+}

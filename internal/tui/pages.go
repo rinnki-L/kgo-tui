@@ -151,9 +151,10 @@ func (m Model) listCount() int {
 		}
 		return len(m.search.playlists)
 	case PagePlaylists:
-		return 12 // 我的歌单页归后续代理，仍用占位条目
-	case PageQueue:
-		return 8 // 播放队列页归后续代理
+		if m.detail {
+			return len(m.detailState.songs)
+		}
+		return len(m.playlists)
 	}
 	return 0
 }
@@ -166,6 +167,10 @@ func (m Model) currentSongs() []kugou.Song {
 	case PageSearch:
 		if m.search.kind == searchKindSongs {
 			return m.search.songs
+		}
+	case PagePlaylists:
+		if m.detail {
+			return m.detailState.songs
 		}
 	}
 	return nil
@@ -420,6 +425,9 @@ func (m *Model) playSelected() tea.Cmd {
 	m.queue = append([]kugou.Song(nil), songs...)
 	m.queueIdx = idx
 	m.queueSource = m.page.Title()
+	if m.page == PagePlaylists && m.detail {
+		m.queueSource = "歌单 · " + m.detailState.playlist.Name
+	}
 	m.playGen++
 	m.status = "正在加载：" + songLabel(song) + "…"
 	return playCmd(m.api, m.playback, song, m.quality, m.playGen)
@@ -440,6 +448,7 @@ func (m *Model) onPlayResult(msg playResultMsg) tea.Cmd {
 		return nil
 	}
 	m.nowPlaying = msg.song.Hash
+	m.nowSong = msg.song
 	m.status = "正在播放：" + songLabel(msg.song)
 	return m.ensureTick()
 }
@@ -546,4 +555,5 @@ func (m *Model) setLikedIf(hash string, from *bool, to bool) {
 	}
 	apply(m.daily.songs)
 	apply(m.search.songs)
+	apply(m.detailState.songs)
 }

@@ -19,6 +19,10 @@ const (
 // pageTableLines 按页渲染一个有数据的列表。
 func (m Model) pageTableLines(innerW, innerH int) []string {
 	switch {
+	case m.page == PagePlaylists && m.detail:
+		return m.playlistDetailTableLines(innerW, innerH)
+	case m.page == PagePlaylists:
+		return m.minePlaylistLines(innerW, innerH)
 	case m.page == PageSearch && m.search.kind == searchKindPlaylists:
 		return m.playlistTableLines(innerW, innerH)
 	case m.page == PageDaily || m.page == PageSearch:
@@ -26,6 +30,86 @@ func (m Model) pageTableLines(innerW, innerH int) []string {
 	default:
 		return m.listLines(innerW, innerH)
 	}
+}
+
+// detailLeading 是歌单详情在表格上方额外占用的行数（封面/名称/操作提示）。
+func (m Model) detailLeading(innerH int) int {
+	if m.page != PagePlaylists || !m.detail || m.layout.Compact() || innerH < 14 {
+		return 0
+	}
+	return 2
+}
+
+// playlistDetailTableLines 画详情头 + 歌曲表格；分页只追加，不重排已加载项。
+func (m Model) playlistDetailTableLines(innerW, innerH int) []string {
+	leading := m.detailLeading(innerH)
+	lines := make([]string, 0, innerH)
+	if leading >= 2 {
+		pl := m.detailState.playlist
+		head := "  ♪ 封面占位  " + fit(pl.Name, max(1, innerW-14))
+		lines = append(lines, m.styles.AccentBold.Render(fit(head, innerW)))
+		owner := pl.Owner
+		if owner == "" {
+			owner = "我"
+		}
+		note := fmt.Sprintf("  %d 首 · %s · Enter 播放 · x 删除 · c 收藏 · f 加入其他歌单", m.detailCount(), owner)
+		lines = append(lines, m.styles.Muted.Render(fit(note, innerW)))
+	}
+	return append(lines, m.songTableLines(innerW, innerH-leading, m.detailState.songs)...)
+}
+
+// minePlaylistLines 渲染我的歌单：名称 + 曲目数，选中 = 背景 + ▸。
+func (m Model) minePlaylistLines(innerW, innerH int) []string {
+	compact := m.layout.Compact()
+	st := m.contentState()
+	items := m.playlists
+
+	lines := make([]string, 0, innerH)
+	avail := innerH
+	nameW := max(8, innerW-14)
+	if !compact && avail > 0 {
+		header := "   " + " # " + fit("歌单名", nameW) + " 曲目数"
+		lines = append(lines, m.styles.Muted.Render(fit(header, innerW)))
+		avail--
+	}
+	rowH := 1
+	if compact {
+		rowH = 2
+	}
+	vis := avail / rowH
+	for i := 0; i < vis; i++ {
+		idx := st.scroll + i
+		if idx >= len(items) {
+			break
+		}
+		pl := items[idx]
+		selected := idx == st.sel
+		marker := "   "
+		if selected {
+			marker = "▸  "
+		}
+		num := fmt.Sprintf("%2d ", idx+1)
+		count := fmt.Sprintf("%4d 首", pl.Count)
+		if compact {
+			lead := marker + num
+			line1 := fit(lead+fit(pl.Name, max(1, innerW-lipglossWidth(lead))), innerW)
+			line2 := fit(strings.Repeat(" ", lipglossWidth(lead))+fit(count, max(1, innerW-lipglossWidth(lead))), innerW)
+			if selected {
+				lines = append(lines, m.styles.Selection.Render(line1), m.styles.Selection.Render(line2))
+			} else {
+				lines = append(lines, m.styles.Text.Render(line1), m.styles.Muted.Render(line2))
+			}
+			continue
+		}
+		plain := fit(marker+num+fit(pl.Name, nameW)+" "+count, innerW)
+		if selected {
+			lines = append(lines, m.styles.Selection.Render(plain))
+		} else {
+			lines = append(lines, m.styles.Text.Render(marker+num+fit(pl.Name, nameW))+
+				m.styles.Muted.Render(" "+count))
+		}
+	}
+	return lines
 }
 
 // songCols 把剩余宽度按约 6:4 分给歌名与歌手。
@@ -169,6 +253,148 @@ func (m Model) compactSongLines(song kugou.Song, idx int, selected, playing bool
 		markerStyle.Render(marker) + m.styles.Muted.Render(num) + titleStyle.Render(title),
 		m.styles.Muted.Render(strings.Repeat(" ", lipglossWidth(lead)) + sub),
 	}
+}
+
+// playlistsStateLines 覆盖未接入 / 未登录 / 加载中 / 空 / 错误四态。
+func (m Model) playlistsStateLines() []string {
+	switch {
+	case m.api == nil:
+		return []string{
+			"数据服务未接入",
+			"当前没有可用的在线数据，不做假数据",
+			"按 ? 查看键位 · 1–8 切页",
+		}
+	case m.auth == authLoggedOut:
+		return []string{
+			"需要登录后才能查看我的歌单",
+			"F5 扫码 · 8 账号页",
+			"登录后自动加载歌单",
+		}
+	case m.playlistsLoading:
+		return []string{
+			"正在加载我的歌单…",
+			"数据到达后自动显示",
+			"/ 搜索 · ? 帮助",
+		}
+	case m.playlistsErr != nil:
+		return []string{
+			"加载失败：" + errReason(m.playlistsErr),
+			"按 r 重试 · / 搜索",
+			"1–8 切页 · ? 帮助",
+		}
+	default:
+		return []string{
+			"暂无歌单",
+			"去搜索收藏一个 · / 搜索",
+			"1–8 切页 · ? 帮助",
+		}
+	}
+}
+
+// playlistDetailStateLines 覆盖详情加载中 / 失败 / 空歌单。
+func (m Model) playlistDetailStateLines() []string {
+	d := m.detailState
+	switch {
+	case d.loading:
+		return []string{
+			"正在加载歌单曲目…",
+			"大歌单会分页加载，不需要等待全部",
+			"Esc 返回 · ? 帮助",
+		}
+	case d.err != nil:
+		return []string{
+			"加载歌单曲目失败：" + errReason(d.err),
+			"按 r 重试 · Esc 返回",
+			"1–8 切页 · ? 帮助",
+		}
+	default:
+		return []string{
+			"歌单暂无曲目",
+			"按 r 刷新 · Esc 返回",
+			"可在其他歌单按 f 把曲目加进来",
+		}
+	}
+}
+
+// accountLines 渲染资料卡与扫码区。二维码字符画在 Cmd 里生成，这里只取用。
+func (m Model) accountLines(innerW, innerH int) []string {
+	if m.api == nil {
+		return []string{
+			"数据服务未接入",
+			"当前没有可用的在线数据，不做假数据",
+			"按 ? 查看键位 · 1–8 切页",
+		}
+	}
+	u := m.profile.user
+	if m.auth == authLoggedIn || u.Nickname != "" || u.UserID != "" {
+		vip := u.VIPType
+		if vip == "" {
+			vip = "未开通"
+		}
+		lines := []string{
+			"  ╭────────╮",
+			"  │ 头像占位 │",
+			"  ╰────────╯",
+			m.styles.Playing.Render("● 已登录"),
+			m.styles.AccentBold.Render(displayNickname(u)),
+			m.styles.Muted.Render("ID：" + fallback(u.UserID, "—")),
+			m.styles.Muted.Render("VIP：" + vip),
+			"",
+			m.styles.Faint.Render("F9/L 退出登录 · r 刷新资料"),
+		}
+		if m.profile.loading {
+			lines = append(lines, m.styles.Muted.Render("正在刷新资料…"))
+		}
+		if m.profile.err != nil {
+			lines = append(lines, m.styles.Error.Render("资料加载失败："+errReason(m.profile.err)+" · r 重试"))
+		}
+		return lines
+	}
+
+	if m.qr.active {
+		lines := []string{
+			m.styles.Warning.Render("○ 未登录"),
+			m.styles.AccentBold.Render(scanStatusText(m.qr.status, m.qr.lastErr)),
+		}
+		if m.qr.loading {
+			lines = append(lines, m.styles.Muted.Render("正在获取二维码…"))
+			return lines
+		}
+		art := m.qr.art
+		artW := 0
+		if len(art) > 0 {
+			artW = lipglossWidth(art[0])
+		}
+		switch {
+		case artW == 0:
+			lines = append(lines, m.styles.Error.Render("二维码不可用 · r 刷新"))
+		case artW > innerW-2:
+			lines = append(lines, m.styles.Warning.Render(
+				fmt.Sprintf("二维码需 %d 列，当前内容区 %d 列", artW, innerW)))
+			lines = append(lines, m.styles.Muted.Render("请加宽终端，或使用下方备用码"))
+		default:
+			lines = append(lines, "")
+			lines = append(lines, art...)
+		}
+		lines = append(lines, "")
+		lines = append(lines, m.styles.Text.Render("备用码："+formatBackupCode(m.qr.challenge.Key)))
+		lines = append(lines, m.styles.Faint.Render("F5 重新扫码 · r 刷新 · Esc 取消"))
+		return lines
+	}
+
+	return []string{
+		"○ 未登录",
+		"F5 扫码登录 · r 刷新二维码",
+		"F6 短信登录（phase 2，暂未开放）",
+		"登录后可加载每日推荐、歌单与收藏",
+	}
+}
+
+func fallback(s, alt string) string {
+	if s == "" {
+		return alt
+	}
+	return s
 }
 
 // playlistTableLines 只展示歌单结果，进入歌单属下一代理。

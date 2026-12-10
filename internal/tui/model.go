@@ -6,10 +6,14 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/rinnki-L/kgo-tui/internal/config"
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
 	"github.com/rinnki-L/kgo-tui/internal/player"
 	"github.com/rinnki-L/kgo-tui/internal/theme"
 )
+
+// Version 是设置页展示的版本号；发布时由构建脚本替换。
+const Version = "0.1.0-dev"
 
 // 帧节奏，对应 docs/ui-ux.md §13 与 architecture.md §10。
 const (
@@ -69,7 +73,7 @@ func (p Page) Phase2() bool {
 	return p == PageFM || p == PageExplore
 }
 
-// ModalKind 是模态类型。壳层实现退出确认、帮助与搜索窗。
+// ModalKind 是模态类型。壳层实现退出确认、帮助、搜索窗、登录引导与歌单写操作。
 type ModalKind int
 
 const (
@@ -77,15 +81,21 @@ const (
 	ModalHelp
 	ModalSearch
 	ModalLogin
+	ModalLogout
+	ModalDeleteSong
+	ModalPlaylistPick
 )
 
 // Modal 是模态栈中的一项。搜索窗在壳层内维护输入缓冲与焦点。
 type Modal struct {
 	Kind   ModalKind
 	Title  string
-	Text   string // 搜索关键词缓冲
+	Text   string // 搜索关键词缓冲 / 操作对象说明
 	Cursor int    // 光标在 []rune(Text) 中的位置
-	Focus  int    // 0 输入框 / 1 主按钮 / 2 次按钮；退出确认 0 取消 1 退出
+	Focus  int    // 0/1 按钮焦点；退出确认 0 取消 1 退出
+	Index  int    // 歌单目标曲目下标
+	Hash   string // 歌单目标曲目 Hash，用于确认时定位
+	Picker int    // 歌单选择弹窗的当前项
 }
 
 // contentState 是一页内容区的选中与滚动位置，切页/返回时按页保留。
@@ -124,6 +134,38 @@ func WithAPI(api kugou.MusicAPI) Option {
 	}
 }
 
+// SettingsStore 是设置页读写偏好的窄接口，由 config 的读写函数实现。
+// TUI 只依赖这两个方法，测试可注入内存或失败实现。
+type SettingsStore interface {
+	Load() (config.Settings, error)
+	Save(config.Settings) error
+}
+
+// fileSettingsStore 用 config 的原子读写实现 SettingsStore。
+type fileSettingsStore struct{ path string }
+
+func (s fileSettingsStore) Load() (config.Settings, error) { return config.LoadSettings(s.path) }
+func (s fileSettingsStore) Save(v config.Settings) error   { return config.SaveSettings(s.path, v) }
+
+// WithSettings 注入基于文件路径的设置存储；构造时同步读一次，之后逐项异步保存。
+func WithSettings(path string) Option {
+	return WithSettingsStore(fileSettingsStore{path: path})
+}
+
+// WithSettingsStore 注入自定义设置存储，供测试使用。
+func WithSettingsStore(store SettingsStore) Option {
+	return func(m *Model) {
+		m.settingsStore = store
+		if store == nil {
+			return
+		}
+		loaded, err := store.Load()
+		m.settingsLoadErr = err
+		m.settings = loaded.Normalize()
+		m.applySettings()
+	}
+}
+
 // Model 是 Bubble Tea 的唯一 UI 状态持有者。
 type Model struct {
 	width, height int
@@ -155,12 +197,36 @@ type Model struct {
 	search    searchState
 	searchGen uint64
 
+	// 我的歌单列表与详情（分页）。
+	playlists        []kugou.Playlist
+	playlistsLoading bool
+	playlistsLoaded  bool
+	playlistsErr     error
+	playlistsGen     uint64
+
+	detailState playlistDetail
+
+	// 账号页：资料、扫码状态机与退出登录。
+	profile    profileState
+	profileGen uint64
+	qr         qrState
+	qrGen      uint64
+
+	// 设置页：偏好值、存储与行光标。
+	settings        config.Settings
+	settingsStore   SettingsStore
+	settingsLoadErr error
+	settingsNote    string
+	settingsCursor  int
+	settingsSaving  bool
+
 	// 播放队列上下文：从列表/搜索起播时记录来源与顺序。
 	queue       []kugou.Song
 	queueIdx    int
 	queueSource string
 	playGen     uint64
-	nowPlaying  string // 正在播放曲目的 Hash，用于列表 ♪ 标记
+	nowPlaying  string     // 正在播放曲目的 Hash，用于列表 ♪ 标记
+	nowSong     kugou.Song // 正在播放曲目，供播放栏与右侧栏展示
 
 	// 双击判定：同一坐标、间隔 ≤420ms（docs/ui-ux.md §11）。
 	lastClickX, lastClickY int
@@ -236,7 +302,7 @@ func (m *Model) setContentState(s contentState) {
 
 // listPage 报告当前是否应把内容区画成可选列表（有真实条目时）。
 func (m Model) listPage() bool {
-	return !m.detail && m.listCount() > 0
+	return m.listCount() > 0
 }
 
 // rowHeight 是紧凑模式（内容区 < 44 列）下的行高。
@@ -252,7 +318,7 @@ func (m Model) visibleItems(innerH int) int {
 	if !m.listPage() {
 		return 0
 	}
-	h := innerH
+	h := innerH - m.detailLeading(innerH)
 	if !m.layout.Compact() {
 		h-- // 表头
 	}
@@ -330,6 +396,9 @@ func (m *Model) popBack() bool {
 	m.page = e.page
 	m.navIdx = e.navIdx
 	m.focus = e.focus
+	if m.detail {
+		m.detailState = playlistDetail{}
+	}
 	m.detail = false
 	m.setContentState(contentState{sel: e.sel, scroll: e.scroll})
 	m.recomputeLayout()
@@ -340,6 +409,15 @@ func (m *Model) popBack() bool {
 func (m *Model) switchPage(p Page) {
 	if p < PageDaily || p > PageAccount {
 		return
+	}
+	// 切页即停扫码轮询，避免后台继续请求；回账号页需重新 F5。
+	if p != PageAccount && m.qr.active {
+		m.qrGen++
+		m.qr = qrState{}
+	}
+	// 从歌单详情直接切到别的页时丢弃详情与它的返回栈，避免 Esc 弹回旧详情。
+	if m.detail && p != m.page {
+		m.backDepth = 0
 	}
 	m.page = p
 	m.navIdx = int(p) - 1
@@ -369,6 +447,40 @@ func (m *Model) setPageStatus() {
 			m.status = "搜索页 · 按 / 打开搜索窗 · v 切换歌曲/歌单"
 		} else {
 			m.status = m.searchStatus()
+		}
+		return
+	case m.page == PagePlaylists:
+		switch {
+		case m.detail:
+			m.status = fmt.Sprintf("「%s」· %d 首 · Enter 播放 · x 删除 · c 收藏 · f 加入其他歌单",
+				m.detailState.playlist.Name, len(m.detailState.songs))
+		case m.api == nil:
+			m.status = "数据服务未接入 · 无法加载我的歌单 · 按 ? 查看键位"
+		case m.auth == authLoggedOut:
+			m.status = "需要登录后才能查看我的歌单 · F5 扫码 · 8 账号页"
+		case m.playlistsLoading:
+			m.status = "正在加载我的歌单…"
+		case m.playlistsErr != nil:
+			m.status = "加载我的歌单失败：" + errReason(m.playlistsErr) + " · 按 r 重试"
+		case len(m.playlists) == 0:
+			m.status = "暂无歌单 · 去搜索收藏一个 · / 搜索"
+		default:
+			m.status = fmt.Sprintf("我的歌单 · 共 %d 个 · Enter 打开 · r 刷新", len(m.playlists))
+		}
+		return
+	case m.page == PageSettings:
+		m.settingsEnterStatus()
+		return
+	case m.page == PageAccount:
+		switch {
+		case m.api == nil:
+			m.status = "数据服务未接入 · 无法登录 · 按 1–8 切页"
+		case m.auth == authLoggedIn:
+			m.status = "已登录：" + displayNickname(m.profile.user) + " · F9/L 退出登录 · r 刷新"
+		case m.qr.active:
+			m.status = scanStatusText(m.qr.status, m.qr.lastErr)
+		default:
+			m.status = "未登录 · F5 扫码登录 · r 刷新二维码"
 		}
 		return
 	case m.page.Phase2():

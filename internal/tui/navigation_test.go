@@ -1,11 +1,37 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/rinnki-L/kgo-tui/internal/kugou"
+	"github.com/rinnki-L/kgo-tui/internal/kugou/fake"
 )
+
+// manyPlaylists 构造带多个歌单与曲目的假 API，供歌单页导航测试。
+func manyPlaylists(n int) *fake.API {
+	api := fake.New()
+	api.PlaylistsData = make([]kugou.Playlist, 0, n)
+	for i := 0; i < n; i++ {
+		api.PlaylistsData = append(api.PlaylistsData, kugou.Playlist{
+			ID: fmt.Sprintf("g%d", i), ListID: fmt.Sprintf("l%d", i),
+			Name: fmt.Sprintf("歌单 %02d", i+1), Owner: "我", Count: 2, Own: true,
+		})
+	}
+	return api
+}
+
+// openPlaylistsPage 切到我的歌单并执行首次加载命令。
+func openPlaylistsPage(t *testing.T, w, h int, n int) Model {
+	t.Helper()
+	m := newSizedAPI(t, w, h, manyPlaylists(n))
+	next, cmd := press(t, m, keyPress('5', "5"))
+	m = next
+	return execCmd(t, m, cmd)
+}
 
 func TestFMHidesRightPane(t *testing.T) {
 	m := newSized(t, 120, 40)
@@ -46,23 +72,23 @@ func TestCompactModeBelowMinContent(t *testing.T) {
 }
 
 func TestBackStackRestoresSelectionAndScroll(t *testing.T) {
-	m := newSized(t, 80, 15)
-	m, _ = press(t, m, keyPress('5', "5"))
+	m := openPlaylistsPage(t, 80, 15, 30)
 	for i := 0; i < 25; i++ {
 		m, _ = press(t, m, keyPress(tea.KeyDown, ""))
 	}
 	before := m.contentState()
-	if before.sel != 11 {
-		t.Fatalf("选中项 = %d, want 11", before.sel)
+	if before.sel != 25 {
+		t.Fatalf("选中项 = %d, want 25", before.sel)
 	}
 	if before.scroll == 0 {
 		t.Fatal("25 项应把滚动窗口推离顶部")
 	}
 
-	m, _ = press(t, m, keyPress(tea.KeyEnter, ""))
+	m, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
 	if !m.detail || m.backDepth != 1 {
-		t.Fatalf("Enter 应打开详情壳并压栈，detail=%v depth=%d", m.detail, m.backDepth)
+		t.Fatalf("Enter 应打开详情并压栈，detail=%v depth=%d", m.detail, m.backDepth)
 	}
+	m = execCmd(t, m, cmd)
 
 	m, _ = press(t, m, keyPress(tea.KeyEsc, ""))
 	if m.detail || m.backDepth != 0 {
@@ -82,9 +108,9 @@ func TestDetailBackWithQAndBackspace(t *testing.T) {
 		keyPress('q', "q"),
 		keyPress(tea.KeyBackspace, ""),
 	} {
-		m := newSized(t, 120, 40)
-		m, _ = press(t, m, keyPress('5', "5"))
-		m, _ = press(t, m, keyPress(tea.KeyEnter, ""))
+		m := openPlaylistsPage(t, 120, 40, 5)
+		m, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+		m = execCmd(t, m, cmd)
 		if !m.detail {
 			t.Fatal("enter 应打开详情")
 		}
@@ -99,8 +125,7 @@ func TestDetailBackWithQAndBackspace(t *testing.T) {
 }
 
 func TestPageSelectionStatePersistsAcrossSwitch(t *testing.T) {
-	m := newSized(t, 80, 24)
-	m, _ = press(t, m, keyPress('5', "5"))
+	m := openPlaylistsPage(t, 80, 24, 20)
 	for i := 0; i < 5; i++ {
 		m, _ = press(t, m, keyPress(tea.KeyDown, ""))
 	}
@@ -129,8 +154,9 @@ func TestEscLayers(t *testing.T) {
 	}
 
 	// 3) 返回栈：Esc 弹栈。
-	m, _ = press(t, m, keyPress('5', "5"))
-	m, _ = press(t, m, keyPress(tea.KeyEnter, ""))
+	m = openPlaylistsPage(t, 120, 40, 3)
+	m, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, m, cmd)
 	m, _ = press(t, m, keyPress(tea.KeyEsc, ""))
 	if m.detail || len(m.modals) != 0 {
 		t.Fatalf("Esc 弹栈后 detail=%v modals=%d", m.detail, len(m.modals))

@@ -106,7 +106,7 @@ func (m Model) hitRegions() hitTable {
 		x := l.NavWidth + 1
 		st := m.contentState()
 		rowH := m.rowHeight()
-		top := 1
+		top := 1 + m.detailLeading(innerH)
 		if !l.Compact() {
 			top++ // 表头
 		}

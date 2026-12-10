@@ -44,8 +44,7 @@ func TestMouseNavClickSwitchesPageAndFocus(t *testing.T) {
 }
 
 func TestMouseContentClickSelectsRow(t *testing.T) {
-	m := newSized(t, 80, 24)
-	m, _ = press(t, m, keyPress('5', "5"))
+	m := openPlaylistsPage(t, 80, 24, 10)
 	// 内容区 y=1 是表头，y=2 起是第 1 项。
 	m = click(t, m, 10, 6, tea.MouseLeft) // 第 5 项
 	if got := m.contentState().sel; got != 4 {
@@ -60,8 +59,7 @@ func TestMouseContentClickSelectsRow(t *testing.T) {
 }
 
 func TestMouseDoubleClickContentOpensDetail(t *testing.T) {
-	m := newSized(t, 80, 24)
-	m, _ = press(t, m, keyPress('5', "5"))
+	m := openPlaylistsPage(t, 80, 24, 10)
 	m = click(t, m, 10, 6, tea.MouseLeft)
 	m = click(t, m, 10, 6, tea.MouseLeft)
 	if !m.detail || m.backDepth != 1 {
