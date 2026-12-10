@@ -170,6 +170,18 @@ func WithAPI(api kugou.MusicAPI) Option {
 	}
 }
 
+// WithAuthState 显式注入启动登录态。登录态只能来自会话/资料/扫码等显式来源，
+// 不能由每日推荐、搜索、歌单等数据请求成功推断。未注入时为 authUnknown。
+func WithAuthState(loggedIn bool) Option {
+	return func(m *Model) {
+		if loggedIn {
+			m.auth = authLoggedIn
+		} else {
+			m.auth = authLoggedOut
+		}
+	}
+}
+
 // SettingsStore 是设置页读写偏好的窄接口，由 config 的读写函数实现。
 // TUI 只依赖这两个方法，测试可注入内存或失败实现。
 type SettingsStore interface {
@@ -295,6 +307,7 @@ type Model struct {
 	settingsNote    string
 	settingsCursor  int
 	settingsSaving  bool
+	volume          int // 0..100；播放栏、沉浸页、设置页共用
 
 	// 播放队列上下文：来源与真实 player.Queue；nowPlaying 用于列表 ♪ 标记。
 	queue           *player.Queue
@@ -305,6 +318,9 @@ type Model struct {
 	playGen         uint64
 	nowPlaying      string     // 正在播放曲目的 Hash；空表示尚未真正起播
 	nowSong         kugou.Song // 正在播放曲目，供播放栏与右侧栏展示
+
+	// liked 按 Hash 维护收藏态，跨页面与播放栏共享；缺失时回退到 Song.Liked。
+	liked map[string]bool
 
 	// 播放器上一帧快照，用于识别自然播完；advancing 防止同一次结束重复推进。
 	lastPlayer player.PlayerState
@@ -346,14 +362,20 @@ func New(pb player.Playback, opts ...Option) Model {
 		theme:    theme.Dark(),
 		playback: pb,
 		quality:  kugou.Quality320,
+		volume:   defaultVolume,
 		status:   "骨架就绪 · 按 1–8 切页 · ? 帮助 · q 退出",
 		queue:    player.NewQueue(),
 		lyrics:   map[string][]kugou.LyricLine{},
+		liked:    map[string]bool{},
 	}
 	m.imageCache = imagecache.New(imagecache.Options{})
 	m.styles = m.theme.Styles()
 	for _, opt := range opts {
 		opt(&m)
+	}
+	// 启动音量在构造期一次性应用；之后所有调整都走 setVolumePercent。
+	if m.playback != nil {
+		m.playback.SetVolume(float64(m.volume) / 100)
 	}
 	return m
 }

@@ -29,9 +29,8 @@ func (m Model) pageTableLines(innerW, innerH int) []string {
 		return m.songTableLines(innerW, innerH, m.currentSongs())
 	case m.page == PageQueue:
 		return m.songTableLines(innerW, innerH, m.currentSongs())
-	default:
-		return m.listLines(innerW, innerH)
 	}
+	return nil
 }
 
 // detailLeading 是歌单详情在表格上方额外占用的行数（封面/名称/操作提示）。
@@ -199,8 +198,9 @@ func (m Model) songTableLines(innerW, innerH int, songs []kugou.Song) []string {
 				playing = true
 			}
 		}
+		liked := m.likedFor(song)
 		like := "♡"
-		if song.Liked {
+		if liked {
 			like = "♥"
 		}
 		if compact {
@@ -232,7 +232,7 @@ func (m Model) songRow(song kugou.Song, idx int, selected, playing bool, like st
 		titleStyle = m.styles.Playing.Bold(true)
 	}
 	likeStyle := m.styles.Faint
-	if song.Liked {
+	if m.likedFor(song) {
 		likeStyle = m.styles.Warning
 	}
 	return markerStyle.Render(marker) +

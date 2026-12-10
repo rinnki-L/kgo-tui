@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -113,6 +115,7 @@ type app struct {
 	Paths    config.Paths
 	Settings config.Settings
 	Theme    theme.Theme
+	Volume   int // 0..100，启动时从设置旁的 volume.json 恢复
 	Playback player.Playback
 	API      kugou.MusicAPI
 	Account  *kugou.Account
@@ -198,6 +201,7 @@ func assemble(paths config.Paths, settings config.Settings, deps assembleDeps) *
 	if a.AudioFallback {
 		a.warn("无音频设备，使用静默播放: %v", a.AudioErr)
 	}
+	a.restoreVolume()
 
 	a.Logger.logf(
 		"启动: 数据层=%t 已登录=%t 音频回退=%t 并发=%d 主题=%s",
@@ -228,6 +232,21 @@ func buildPlayback(deps assembleDeps) (player.Playback, bool, error) {
 		return player.NewFake(), true, err
 	}
 	return pb, false, nil
+}
+
+// restoreVolume 从持久化存储恢复启动音量并应用到播放器；失败回落默认值。
+func (a *app) restoreVolume() {
+	if a.Store == nil {
+		a.Volume = defaultVolume
+	} else if vol, err := a.Store.LoadVolume(); err != nil {
+		a.warn("读取音量设置失败，使用默认 %d%%: %v", defaultVolume, err)
+		a.Volume = defaultVolume
+	} else {
+		a.Volume = vol
+	}
+	if a.Playback != nil {
+		a.Playback.SetVolume(float64(a.Volume) / 100)
+	}
 }
 
 // warn 记录一条降级/异常说明：进 Warnings 供测试与日志，同时写日志。
@@ -339,17 +358,28 @@ func resolveSalt(env, build, fallback string) (string, saltOrigin) {
 
 // settingsStore 在 config.LoadSettings/SaveSettings 之上记录最后一次成功值，
 // 让退出清理可以幂等 flush，而不会用启动时的旧值覆盖用户中途的修改。
+// 音量不在 config.Settings 内（该文件既有字段未改动），用同目录的 volume.json
+// 单独持久化；TUI 通过可选 VolumeStore 接口读写。
 type settingsStore struct {
-	mu     sync.Mutex
-	path   string
-	last   config.Settings
-	load   error
-	saveFn func(config.Settings) error
-	closed bool
+	mu         sync.Mutex
+	path       string
+	volumePath string
+	last       config.Settings
+	volume     int
+	load       error
+	volumeErr  error
+	saveFn     func(config.Settings) error
+	closed     bool
 }
 
+const defaultVolume = 60
+
 func newSettingsStore(path string, fallback config.Settings) *settingsStore {
-	s := &settingsStore{path: path, last: fallback.Normalize()}
+	s := &settingsStore{
+		path:       path,
+		volumePath: filepath.Join(filepath.Dir(path), "volume.json"),
+		last:       fallback.Normalize(),
+	}
 	s.saveFn = func(v config.Settings) error { return config.SaveSettings(path, v) }
 	if loaded, err := config.LoadSettings(path); err == nil {
 		s.last = loaded.Normalize()
@@ -357,7 +387,117 @@ func newSettingsStore(path string, fallback config.Settings) *settingsStore {
 		s.last = loaded.Normalize()
 		s.load = err
 	}
+	s.volume, s.volumeErr = loadVolumeFile(s.volumePath)
 	return s
+}
+
+// LoadVolume 返回持久化音量（0..100）；文件缺失时用默认 60。
+func (s *settingsStore) LoadVolume() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.volume, s.volumeErr
+}
+
+// SaveVolume 即时写入音量，供 TUI 调整后调用。
+func (s *settingsStore) SaveVolume(volume int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("设置存储已关闭")
+	}
+	volume = clampVolume(volume)
+	if err := saveVolumeFile(s.volumePath, volume); err != nil {
+		return err
+	}
+	s.volume = volume
+	s.volumeErr = nil
+	return nil
+}
+
+// Flush 在退出前再写一次最后成功值，兼容文件被外部改坏的情况。
+func (s *settingsStore) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	if err := s.saveFn(s.last); err != nil {
+		return err
+	}
+	if s.volumeErr != nil {
+		return nil // volume.json 读取失败时不覆盖用户可能仍有效的旧文件。
+	}
+	return saveVolumeFile(s.volumePath, s.volume)
+}
+
+func clampVolume(volume int) int {
+	if volume < 0 {
+		return 0
+	}
+	if volume > 100 {
+		return 100
+	}
+	return volume
+}
+
+// volumeFile 是 volume.json 的线格式，独立于 config.Settings。
+type volumeFile struct {
+	Volume int `json:"volume"`
+}
+
+func loadVolumeFile(path string) (int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return defaultVolume, nil
+		}
+		return defaultVolume, err
+	}
+	var v volumeFile
+	if err := json.Unmarshal(data, &v); err != nil {
+		return defaultVolume, fmt.Errorf("解析音量设置 %s: %w", path, err)
+	}
+	return clampVolume(v.Volume), nil
+}
+
+func saveVolumeFile(path string, volume int) error {
+	data, err := json.MarshalIndent(volumeFile{Volume: clampVolume(volume)}, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return writeFileAtomic(path, data, 0o644)
+}
+
+// writeFileAtomic 用「临时文件 + rename」原子替换，避免半写入。
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-volume-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 func (s *settingsStore) Load() (config.Settings, error) {
@@ -378,15 +518,4 @@ func (s *settingsStore) Save(v config.Settings) error {
 	}
 	s.last = v
 	return nil
-}
-
-// Flush 在退出前再写一次最后成功值，兼容文件被外部改坏的情况。
-func (s *settingsStore) Flush() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return nil
-	}
-	s.closed = true
-	return s.saveFn(s.last)
 }

@@ -61,10 +61,18 @@ func (c *Client) DailySongs(ctx context.Context) ([]Song, error) {
 }
 
 // Search 搜索单曲。page 从 1 开始；空结果返回空切片而非 nil。
+// 命中总数只有 SearchWithTotal 会返回，这里保持 MusicAPI 的既有签名。
 func (c *Client) Search(ctx context.Context, keyword string, page int) (songs []Song, hasMore bool, err error) {
+	songs, _, hasMore, err = c.SearchWithTotal(ctx, keyword, page)
+	return songs, hasMore, err
+}
+
+// SearchWithTotal 搜索单曲并额外返回上游命中总数，供 TUI 显示「共 N 首」。
+// total 为 0 表示上游未给出可用总数（空关键词或响应缺少 total）。
+func (c *Client) SearchWithTotal(ctx context.Context, keyword string, page int) (songs []Song, total int, hasMore bool, err error) {
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" {
-		return []Song{}, false, nil
+		return []Song{}, 0, false, nil
 	}
 	if page < 1 {
 		page = 1
@@ -88,18 +96,22 @@ func (c *Client) Search(ctx context.Context, keyword string, page int) (songs []
 		Headers: map[string]string{"x-router": "complexsearch.kugou.com"},
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 
 	wpage, err := decodeSearchPage[searchSong](resp, "搜索单曲")
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 	items := make([]Song, 0, len(wpage.Lists))
 	for _, item := range wpage.Lists {
 		items = append(items, item.song())
 	}
-	return items, pageHasMore(wpage, page, searchPageSize), nil
+	total = int(rawInt64(wpage.Total))
+	if total < 0 {
+		total = 0
+	}
+	return items, total, pageHasMore(wpage, page, searchPageSize), nil
 }
 
 // SearchPlaylists 搜索歌单。返回的 Playlist.ID 取 gid（global_collection_id 的来源）。

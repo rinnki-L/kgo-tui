@@ -44,6 +44,9 @@ type searchState struct {
 	songs     []kugou.Song
 	playlists []kugou.Playlist
 
+	// songsTotal 是上游命中的歌曲总数；0 表示上游未返回可用总数。
+	songsTotal int
+
 	songsLoading, playlistsLoading bool
 	songsDone, playlistsDone       bool
 	songsErr, playlistsErr         error
@@ -64,6 +67,7 @@ type searchSongsMsg struct {
 	gen     uint64
 	keyword string
 	songs   []kugou.Song
+	total   int
 	hasMore bool
 	err     error
 }
@@ -105,8 +109,18 @@ func dailyCmd(api kugou.MusicAPI, gen uint64) tea.Cmd {
 	}
 }
 
+// songSearchWithTotal 是 kugou.Client 额外导出的带总数搜索。MusicAPI 保持
+// 既有签名，TUI 用窄接口可选调用；未实现的假实现回退到 Search。
+type songSearchWithTotal interface {
+	SearchWithTotal(ctx context.Context, keyword string, page int) (songs []kugou.Song, total int, hasMore bool, err error)
+}
+
 func searchSongsCmd(api kugou.MusicAPI, keyword string, gen uint64) tea.Cmd {
 	return func() tea.Msg {
+		if searchAPI, ok := api.(songSearchWithTotal); ok {
+			songs, total, hasMore, err := searchAPI.SearchWithTotal(context.Background(), keyword, 1)
+			return searchSongsMsg{gen: gen, keyword: keyword, songs: songs, total: total, hasMore: hasMore, err: err}
+		}
 		songs, hasMore, err := api.Search(context.Background(), keyword, 1)
 		return searchSongsMsg{gen: gen, keyword: keyword, songs: songs, hasMore: hasMore, err: err}
 	}
@@ -193,11 +207,15 @@ func artistLine(s kugou.Song) string {
 	return strings.Join(s.Artists, " / ")
 }
 
-// errReason 把哨兵错误翻译成用户能看懂的原因。
+// errReason 把哨兵错误翻译成用户能看懂的原因。顺序固定：限流 → 登录态 →
+// 版权/会员 → 地址过期 → 网络 → 兜底。兜底绝不回显 err.Error()，技术细节
+// 只进日志（见 cmd/kgo-tui 的脱敏日志）。
 func errReason(err error) string {
 	switch {
 	case err == nil:
 		return ""
+	case isRateLimited(err):
+		return "操作过于频繁，请稍后再试"
 	case errors.Is(err, kugou.ErrNotLoggedIn):
 		return "未登录"
 	case errors.Is(err, kugou.ErrNoCopyright):
@@ -209,8 +227,18 @@ func errReason(err error) string {
 	case errors.Is(err, kugou.ErrNetwork):
 		return "网络失败"
 	default:
-		return err.Error()
+		return "请求失败"
 	}
+}
+
+// isRateLimited 识别上游限流。kugou 把 HTTP 429 包装成 ErrNetwork 且没有
+// 独立哨兵（边界内不改 errors.go），因此按上游稳定文案判断。
+func isRateLimited(err error) bool {
+	text := strings.ToLower(err.Error())
+	if strings.Contains(text, "http 429") || strings.Contains(text, "too many requests") {
+		return true
+	}
+	return strings.Contains(err.Error(), "频繁")
 }
 
 // ---- 每日推荐 ----
@@ -254,13 +282,18 @@ func (m *Model) onDailyMsg(msg dailyMsg) tea.Cmd {
 		return nil
 	}
 
-	m.auth = authLoggedIn
+	// 数据成功只代表接口可用，不代表已登录：登录态由显式注入或
+	// 登录成功/资料成功/退出登录维护，这里不再改 m.auth。
 	m.daily.err = nil
 	m.daily.songs = msg.songs
+	m.seedLiked(msg.songs)
 	if m.page == PageDaily {
-		if len(m.daily.songs) == 0 {
+		switch {
+		case len(m.daily.songs) == 0:
 			m.status = "暂无推荐歌曲 · 按 r 重新加载 · / 搜索"
-		} else if m.searchQuery == "" {
+		case m.auth == authLoggedOut:
+			m.status = "未登录 · 可浏览公开推荐 · F5 扫码登录"
+		case m.searchQuery == "":
 			m.status = fmt.Sprintf("每日推荐 · 共 %d 首 · Enter 播放 · c 收藏 · a 下一首", len(m.daily.songs))
 		}
 	}
@@ -322,6 +355,8 @@ func (m *Model) onSearchSongsMsg(msg searchSongsMsg) {
 	m.search.songsDone = true
 	m.search.songsErr = msg.err
 	m.search.songs = msg.songs
+	m.search.songsTotal = msg.total
+	m.seedLiked(msg.songs)
 	m.afterSearchResult()
 }
 
@@ -359,14 +394,28 @@ func (m *Model) searchStatus() string {
 	case s.songsErr != nil && s.playlistsErr != nil:
 		return "搜索失败：" + errReason(s.songsErr) + " · 按 r 重试"
 	case s.songsErr != nil:
-		return fmt.Sprintf("歌曲搜索失败 · 歌单 %d 个 · 按 r 重试", len(s.playlists))
+		return fmt.Sprintf("歌曲搜索失败 · 歌单 %s · 按 r 重试", m.searchPlaylistCountLabel())
 	case s.playlistsErr != nil:
-		return fmt.Sprintf("找到歌曲 %d 首 · 歌单搜索失败 · 按 r 重试", len(s.songs))
+		return fmt.Sprintf("找到歌曲 %s · 歌单搜索失败 · 按 r 重试", m.searchSongCountLabel())
 	case len(s.songs) == 0 && len(s.playlists) == 0:
 		return "没有找到「" + m.searchQuery + "」· 按 / 重新搜索"
 	default:
-		return fmt.Sprintf("找到歌曲 %d 首 · 歌单 %d 个（按 v 切换）", len(s.songs), len(s.playlists))
+		return fmt.Sprintf("找到歌曲 %s · 歌单 %s（按 v 切换）",
+			m.searchSongCountLabel(), m.searchPlaylistCountLabel())
 	}
+}
+
+// searchSongCountLabel 优先用上游总数；没有总数时明确标注只统计本页。
+func (m Model) searchSongCountLabel() string {
+	if m.search.songsTotal > 0 {
+		return fmt.Sprintf("共 %d 首", m.search.songsTotal)
+	}
+	return fmt.Sprintf("本页 %d 首", len(m.search.songs))
+}
+
+// searchPlaylistCountLabel 歌单接口未提供总数，始终标注本页。
+func (m Model) searchPlaylistCountLabel() string {
+	return fmt.Sprintf("本页 %d 个", len(m.search.playlists))
 }
 
 // toggleSearchKind 在歌曲/歌单结果间切换，并重置该视图的选中位置。
@@ -873,13 +922,51 @@ func (m *Model) onFavoriteMsg(msg favoriteMsg) {
 	m.status = "收藏失败：" + errReason(msg.err) + " · 可再按 c 重试"
 }
 
-// setLiked 把两个列表里同一 Hash 的收藏态改成 liked。
+// setLiked 把同一 Hash 的收藏态改成 liked（列表、歌单详情、播放栏共享）。
 func (m *Model) setLiked(hash string, liked bool) {
 	m.setLikedIf(hash, nil, liked)
 }
 
+func (m Model) likedFor(song kugou.Song) bool {
+	if song.Hash != "" {
+		if liked, ok := m.liked[song.Hash]; ok {
+			return liked
+		}
+	}
+	return song.Liked
+}
+
+// likeMark 返回收藏标记，播放栏与右侧栏共用。
+func (m Model) likeMark(song kugou.Song) string {
+	if m.likedFor(song) {
+		return "♥"
+	}
+	return "♡"
+}
+
+// seedLiked 用新到列表填充尚未记录的 Hash，让跨页面的收藏态共享有初始值。
+func (m *Model) seedLiked(songs []kugou.Song) {
+	for _, song := range songs {
+		if song.Hash == "" {
+			continue
+		}
+		if _, ok := m.liked[song.Hash]; !ok {
+			m.liked[song.Hash] = song.Liked
+		}
+	}
+}
+
 // setLikedIf 仅在当前值匹配 from 时改写（from 为 nil 表示无条件）。
 func (m *Model) setLikedIf(hash string, from *bool, to bool) {
+	if from != nil {
+		// 回滚只撤销仍停留在乐观值上的记录，避免覆盖用户后续操作。
+		if current, ok := m.liked[hash]; ok && current != *from {
+			return
+		}
+	}
+	if hash != "" {
+		m.liked[hash] = to
+	}
 	apply := func(songs []kugou.Song) {
 		for i := range songs {
 			if songs[i].Hash != hash {
@@ -894,4 +981,7 @@ func (m *Model) setLikedIf(hash string, from *bool, to bool) {
 	apply(m.daily.songs)
 	apply(m.search.songs)
 	apply(m.detailState.songs)
+	if hash != "" && m.nowSong.Hash == hash {
+		m.nowSong.Liked = to
+	}
 }

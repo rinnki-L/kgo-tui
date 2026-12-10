@@ -178,7 +178,6 @@ func (m *Model) onPlaylistsMsg(msg playlistsMsg) {
 		return
 	}
 	m.playlistsErr = nil
-	m.auth = authLoggedIn
 	m.playlists = msg.items
 	if m.page == PagePlaylists && !m.detail {
 		switch {
@@ -268,6 +267,7 @@ func (m *Model) onPlaylistSongsMsg(msg playlistSongsMsg) tea.Cmd {
 		d.songs = msg.songs
 		d.page = 1
 		d.hasMore = msg.hasMore
+		m.seedLiked(msg.songs)
 		m.setContentState(contentState{})
 		m.status = fmt.Sprintf("「%s」· 共 %d 首 · Enter 播放 · x 删除 · c 收藏 · f 加入其他歌单",
 			d.playlist.Name, len(d.songs))
@@ -283,6 +283,7 @@ func (m *Model) onPlaylistSongsMsg(msg playlistSongsMsg) tea.Cmd {
 	}
 	d.err = nil
 	d.songs = append(d.songs, msg.songs...)
+	m.seedLiked(msg.songs)
 	d.page = msg.page
 	d.hasMore = msg.hasMore
 	m.clampContent(m.contentInnerHeight())

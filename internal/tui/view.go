@@ -117,8 +117,14 @@ func (m Model) renderContent(h int) string {
 		switch m.search.kind {
 		case searchKindSongs:
 			title += " · 歌曲"
+			if n := len(m.search.songs); n > 0 || m.search.songsTotal > 0 {
+				title += " · " + m.searchSongCountLabel()
+			}
 		case searchKindPlaylists:
 			title += " · 歌单"
+			if n := len(m.search.playlists); n > 0 {
+				title += " · " + m.searchPlaylistCountLabel()
+			}
 		}
 	case PagePlaylists:
 		if m.detail {
@@ -165,68 +171,8 @@ func (m Model) contentLines(innerW, innerH int) []string {
 			"这是 phase 2 目标页，v1 不提供半成品交互",
 			"按 1–8 切页 · ? 帮助",
 		}
-	default:
-		return []string{
-			"「" + m.page.Title() + "」",
-			"播放队列归下一波代理，当前不提供假数据",
-			"按 ? 查看键位 · 1–8 切页",
-		}
 	}
-}
-
-// listLines 画壳层占位列表，只渲染可视窗口；选中态 = 背景 + ▸（16 色可辨）。
-func (m Model) listLines(innerW, innerH int) []string {
-	count := m.listCount()
-	st := m.contentState()
-	compact := m.layout.Compact()
-	rowH := m.rowHeight()
-	vis := m.visibleItems(innerH)
-
-	var lines []string
-	if !compact {
-		header := "    #  条目                          壳层占位"
-		lines = append(lines, m.styles.Muted.Render(padRight(header, innerW)))
-	}
-	for i := 0; i < vis; i++ {
-		idx := st.scroll + i
-		if idx >= count {
-			break
-		}
-		marker := "  "
-		if idx == st.sel {
-			marker = "▸ "
-		}
-		title := fmt.Sprintf("%s%02d 占位条目 %02d · 壳层", marker, idx+1, idx+1)
-		if compact {
-			row := padRight(title, innerW)
-			if idx == st.sel {
-				row = m.styles.Selection.Render(row)
-			} else {
-				row = m.styles.Text.Render(row)
-			}
-			lines = append(lines, row)
-			sub := padRight("      说明占位 · 波 3 接入", innerW)
-			if idx == st.sel {
-				sub = m.styles.Selection.Render(sub)
-			} else {
-				sub = m.styles.Muted.Render(sub)
-			}
-			lines = append(lines, sub)
-			continue
-		}
-		row := padRight(title, innerW)
-		if idx == st.sel {
-			row = m.styles.Selection.Render(row)
-		} else {
-			row = m.styles.Text.Render(row)
-		}
-		lines = append(lines, row)
-	}
-	if len(lines) == 0 {
-		lines = append(lines, m.styles.Muted.Render("暂无条目 · 按 1–8 切页"))
-	}
-	_ = rowH
-	return lines
+	return nil
 }
 
 func (m Model) renderRight(h int) string {
@@ -293,6 +239,16 @@ func (m Model) renderRight(h int) string {
 		m.styles.Muted.Render(fit(artist, max(1, innerW-2))),
 		m.styles.Faint.Render(fit(album, max(1, innerW-2))),
 		"",
+	)
+	if song.Title != "" {
+		if m.likedFor(song) {
+			lines = append(lines, m.styles.Warning.Render(fit("♥ 已收藏", innerW)))
+		} else {
+			lines = append(lines, m.styles.Faint.Render(fit("♡ 未收藏", innerW)))
+		}
+		lines = append(lines, "")
+	}
+	lines = append(lines,
 		m.styles.Playing.Render(fit(state, innerW)),
 		m.styles.Muted.Render(fit(hint, innerW)),
 		m.styles.Faint.Render(fit(cache, innerW)),
@@ -398,12 +354,13 @@ func (m Model) bottomLine1(innerW int, st player.PlayerState) (string, bottomGeo
 		if a := artistLine(m.nowSong); a != "" {
 			name += " — " + a
 		}
+		name += " " + m.likeMark(m.nowSong)
 	}
 	left := " " + icon + " " + name
 	pos := fmtTime(st.Position)
 	dur := fmtTime(st.Duration)
 
-	volLabel := fmt.Sprintf("音量 %.0f%%", st.Volume*100)
+	volLabel := fmt.Sprintf("音量 %d%%", m.volume)
 	volInfo := "    " + volLabel + "   " + qualityLabel(m.quality)
 	showVolInfo := innerW >= 70
 	volReserve := 0
@@ -839,11 +796,6 @@ func placeLines(lines []string, w, h int, center bool) string {
 		out = append(out, strings.Repeat(" ", w))
 	}
 	return strings.Join(out, "\n")
-}
-
-// fitLines 保留旧名，等同于居中放置。
-func fitLines(lines []string, w, h int) string {
-	return placeLines(lines, w, h, true)
 }
 
 func centerText(s string, w int) string {

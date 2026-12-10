@@ -66,6 +66,8 @@ func tuiOptions(a *app) []tui.Option {
 		tui.WithTheme(a.Theme),
 		tui.WithSettingsStore(a.Store),
 		tui.WithImageCache(a.Cache),
+		tui.WithVolume(a.Volume),
+		tui.WithAuthState(a.Authenticated),
 	}
 	if a.API != nil {
 		opts = append(opts, tui.WithAPI(a.API))

@@ -12,7 +12,11 @@ import (
 )
 
 // settingsRows 是设置页的固定行数（版本行为只读信息）。
-const settingsRows = 6
+const (
+	settingsRows       = 7
+	settingsVolumeRow  = 5
+	settingsVersionRow = 6
+)
 
 // 音质取值与标签，索引与 config.Settings.Quality 字符串一一对应。
 var (
@@ -189,7 +193,9 @@ func (m *Model) adjustSettings(delta int) tea.Cmd {
 			m.imageProtocol = "关闭"
 		}
 		m.status = "图片协议：" + m.imageProtocol + "（下次启动生效）"
-	case 5:
+	case settingsVolumeRow:
+		return m.setVolumePercent(m.volume + delta*volumeStep)
+	case settingsVersionRow:
 		m.status = "kgo-tui " + Version + " · 检查更新属于 phase 2"
 		return nil
 	default:
@@ -298,7 +304,9 @@ func (m Model) settingsRowValues() [settingsRows][3]string {
 		imageValue = "自动"
 	}
 	rows[4] = [3]string{"图片协议", imageValue, "‹ " + imageValue + " ›（下次启动）"}
-	rows[5] = [3]string{"版本", Version, "kgo-tui " + Version}
+	volume := fmt.Sprintf("%d%%", m.volume)
+	rows[settingsVolumeRow] = [3]string{"音量", volume, "‹ " + volume + " ›（即时保存）"}
+	rows[settingsVersionRow] = [3]string{"版本", Version, "kgo-tui " + Version}
 	return rows
 }
 
@@ -318,7 +326,7 @@ func (m Model) settingsLines(innerW, innerH int) []string {
 		line = fit(line, innerW)
 		if i == m.settingsCursor {
 			lines = append(lines, m.styles.Selection.Render(line))
-		} else if i == 5 {
+		} else if i == settingsVersionRow {
 			lines = append(lines, m.styles.Muted.Render(line))
 		} else {
 			lines = append(lines, m.styles.Text.Render(line))
@@ -338,7 +346,7 @@ func (m Model) settingsLines(innerW, innerH int) []string {
 
 func settingsNotes(m Model) []string {
 	notes := []string{
-		"主题与播放偏好即时保存；图片协议下次启动生效",
+		"主题、音量与播放偏好即时保存；图片协议下次启动生效",
 	}
 	if m.settingsNote != "" {
 		notes = append(notes, m.settingsNote)

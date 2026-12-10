@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -111,6 +110,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case settingsSavedMsg:
 		return m, m.onSettingsSavedMsg(msg)
+
+	case volumeSavedMsg:
+		m.onVolumeSavedMsg(msg)
+		return m, nil
 
 	case mouseActionMsg:
 		return m.handleMouse(msg)
@@ -286,11 +289,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "space":
 		return m, m.togglePlay()
 	case "+", "=":
-		m.adjustVolume(0.05)
-		return m, nil
+		return m, m.adjustVolumeBy(volumeStep)
 	case "-", "_":
-		m.adjustVolume(-0.05)
-		return m, nil
+		return m, m.adjustVolumeBy(-volumeStep)
 
 	case "r":
 		switch m.page {
@@ -433,11 +434,9 @@ func (m Model) handleImmersiveKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.pushModal(newHelpModal())
 		return m, nil
 	case "+", "=":
-		m.adjustVolume(0.05)
-		return m, nil
+		return m, m.adjustVolumeBy(volumeStep)
 	case "-", "_":
-		m.adjustVolume(-0.05)
-		return m, nil
+		return m, m.adjustVolumeBy(-volumeStep)
 	}
 	// 沉浸页里数字键退出沉浸并切页（docs/ui-ux.md §9）。
 	if len(k) == 1 && k >= "1" && k <= "8" {
@@ -646,11 +645,9 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 			m.status = "已退出沉浸播放页"
 			return m, tea.Batch(m.ensureTick(), m.refreshCover(m.nowSong))
 		case tea.MouseWheelUp:
-			m.adjustVolume(-0.05)
-			return m, nil
+			return m, m.adjustVolumeBy(-volumeStep)
 		case tea.MouseWheelDown:
-			m.adjustVolume(0.05)
-			return m, nil
+			return m, m.adjustVolumeBy(volumeStep)
 		case tea.MouseLeft:
 			switch msg.kind {
 			case hitProgress:
@@ -692,9 +689,9 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 			m.moveContent(dir * 3)
 			return m, m.maybeLoadMore()
 		case hitPlayPause, hitProgress, hitVolume, hitHelp:
-			m.adjustVolume(float64(dir) * 0.05)
+			return m, m.adjustVolumeBy(dir * volumeStep)
 		case hitRightPane:
-			m.adjustVolume(float64(dir) * 0.05)
+			return m, m.adjustVolumeBy(dir * volumeStep)
 		}
 		return m, nil
 	}
@@ -765,7 +762,7 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 			if frac > 1 {
 				frac = 1
 			}
-			m.setVolume(frac)
+			return m, m.setVolumeFraction(frac)
 		}
 	case hitHelp:
 		m.pushModal(newHelpModal())
@@ -830,27 +827,6 @@ func (m *Model) seekTo(pos time.Duration) {
 	}
 	_ = m.playback.Seek(pos)
 	m.status = "跳转到 " + fmtTime(pos)
-}
-
-func (m *Model) setVolume(v float64) {
-	if m.playback == nil {
-		return
-	}
-	if v < 0 {
-		v = 0
-	}
-	if v > 1 {
-		v = 1
-	}
-	m.playback.SetVolume(v)
-	m.status = fmt.Sprintf("音量 %.0f%%", v*100)
-}
-
-func (m *Model) adjustVolume(delta float64) {
-	if m.playback == nil {
-		return
-	}
-	m.setVolume(m.playback.State().Volume + delta)
 }
 
 // submitSearchModal 从栈顶搜索弹窗提交；空关键词留在弹窗内。
