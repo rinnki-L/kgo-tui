@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -34,7 +35,7 @@ func TestProfileMapsUserAndRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if user.Nickname != "酷狗用户" || user.AvatarURL != "https://img/avatar.jpg" || user.UserID != "42" || user.VIPType != "6" {
+	if user.Nickname != "酷狗用户" || user.AvatarURL != "https://img/avatar.jpg" || user.UserID != "42" || user.VIPType != "超级 VIP" {
 		t.Fatalf("用户 = %+v", user)
 	}
 	if gotRoute != "usercenter.kugou.com" {
@@ -60,6 +61,26 @@ func TestProfileMapsUserAndRequest(t *testing.T) {
 	}
 	if p != strings.ToUpper(wantP) {
 		t.Error("p 与 RSA({token,clienttime}) 不一致")
+	}
+}
+
+// TestRSAEncryptHexPadsRight 锁定 p 的补零方向：上游 cryptoRSAEncrypt 从下标 0
+// 写入明文、零补在尾部，密文与官方客户端同随机输入下逐字节一致。
+func TestRSAEncryptHexPadsRight(t *testing.T) {
+	plain, err := marshalJSONValue(Object{
+		{Key: "token", Value: "TOKEN-X"},
+		{Key: "clienttime", Value: int64(1700000000)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := rsaRawEncryptHex(plain, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "8870e6773074572a1c5c85efe3210cd1b3bd88e057e0f95977a6b8183a6c5e74bde9f3e6fa4db45bd0701513fb488320d4278a692acf16ef77a61f8a686c7175de3c9fec518e599f8fa5ba60d013c90d5ca2eb5e4ed84160afc1fe212d4b8ab91c63a9af0d33759230aadf1dab55bb8d815fe3684a4539affb136c6947a33b8a"
+	if got != want {
+		t.Fatalf("RSA 密文 = %s\nwant %s", got, want)
 	}
 }
 
@@ -100,7 +121,70 @@ func TestProfileStringUserIDAndAvatarFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if user.UserID != "42" || user.AvatarURL != "https://img/u.jpg" || user.VIPType != "0" {
+	if user.UserID != "42" || user.AvatarURL != "https://img/u.jpg" || user.VIPType != "未开通" {
 		t.Fatalf("用户 = %+v", user)
+	}
+}
+
+// TestProfileRealShapeFallsBackToSessionUserID 用真实抓包的字段形状（data 不含
+// userid，会员编码全 0）覆盖解析：ID 必须回落到会话 userid，VIP 显示“未开通”。
+func TestProfileRealShapeFallsBackToSessionUserID(t *testing.T) {
+	raw, err := os.ReadFile("testdata/user_profile_real.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(raw)
+	}))
+	defer server.Close()
+
+	c := testClient(t, server.URL)
+	c.SetSession("TOKEN-X", "479969254")
+	user, err := c.Profile(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.UserID != "479969254" {
+		t.Fatalf("userid 未回落到会话：%+v", user)
+	}
+	if user.Nickname != "示例昵称" || user.AvatarURL != "https://img.example/avatar.jpg?x=1" {
+		t.Fatalf("昵称/头像解析错误：%+v", user)
+	}
+	if user.VIPType != "未开通" {
+		t.Fatalf("VIP = %q，want 未开通", user.VIPType)
+	}
+}
+
+func TestProfileEmptyDataIsError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"status":1,"error_code":0,"data":null}`)
+	}))
+	defer server.Close()
+
+	c := testClient(t, server.URL)
+	c.SetSession("TOKEN-X", "42")
+	if _, err := c.Profile(context.Background()); !errors.Is(err, ErrProfileEmpty) {
+		t.Fatalf("空资料错误 = %v，期望 ErrProfileEmpty", err)
+	}
+}
+
+func TestVIPLabel(t *testing.T) {
+	cases := []struct {
+		vip, user, m, y, want string
+	}{
+		{"0", "0", "0", "0", "未开通"},
+		{"", "", "", "", "未开通"},
+		{"6", "0", "0", "0", "超级 VIP"},
+		{"0", "13", "0", "0", "VIP"},
+		{"0", "21", "0", "0", "超级 VIP"},
+		{"0", "149", "0", "0", "双卡超级 VIP"},
+		{"1", "0", "0", "0", "VIP"},
+		{"0", "0", "1", "0", "VIP"},
+		{"0", "0", "0", "1", "VIP"},
+	}
+	for _, c := range cases {
+		if got := vipLabel(c.vip, c.user, c.m, c.y); got != c.want {
+			t.Errorf("vipLabel(%q,%q,%q,%q) = %q, want %q", c.vip, c.user, c.m, c.y, got, c.want)
+		}
 	}
 }

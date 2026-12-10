@@ -348,8 +348,10 @@ func aesDecryptHex(cipherHex, key, iv string) ([]byte, error) {
 	return pkcs7Unpad(out, aes.BlockSize)
 }
 
-// rsaRawEncryptHex 复现上游 cryptoRSAEncrypt：明文左侧补零到密钥长度后做
-// 裸 RSA（无 PKCS#1 头），输出定长小写 hex。登录与用户资料端点使用这套算法。
+// rsaRawEncryptHex 复现上游 cryptoRSAEncrypt / rsaRawEncrypt：
+// 明文右侧补零到密钥长度（上游用 Uint8Array.set 从下标 0 写入，零在尾部），
+// 再把整块按大端整数做裸 RSA（无 PKCS#1 头），输出定长小写 hex。
+// 登录刷新与用户资料端点使用这套算法；补零方向写反会解不出 JSON，服务端返回 20006。
 func rsaRawEncryptHex(plain []byte, publicKeyPEM string, r io.Reader) (string, error) {
 	if publicKeyPEM == "" {
 		publicKeyPEM = LiteRegisterPublicKey
@@ -363,7 +365,7 @@ func rsaRawEncryptHex(plain []byte, publicKeyPEM string, r io.Reader) (string, e
 		return "", errors.New("RSA 明文超过密钥长度")
 	}
 	buf := make([]byte, keyLen)
-	copy(buf[keyLen-len(plain):], plain)
+	copy(buf, plain)
 	message := new(big.Int).SetBytes(buf)
 	if message.Cmp(pub.N) >= 0 {
 		return "", errors.New("RSA 明文不小于模数")
@@ -461,7 +463,8 @@ func (a *Account) LoginQR(ctx context.Context) (QRChallenge, error) {
 	return a.client.LoginQR(ctx)
 }
 
-// LoginQRPoll 轮询一次二维码状态；登录成功时补昵称并原子写入 0600 会话文件。
+// LoginQRPoll 轮询一次二维码状态；登录成功时先刷新一次会话（补 t1/延长有效期），
+// 再补昵称并原子写入 0600 会话文件。刷新失败不阻断登录：扫码 token 本身仍可用。
 func (a *Account) LoginQRPoll(ctx context.Context, key string) (LoginState, error) {
 	ctx, cancel := a.callContext(ctx)
 	defer cancel()
@@ -472,6 +475,25 @@ func (a *Account) LoginQRPoll(ctx context.Context, key string) (LoginState, erro
 	if state.Status != LoginOK {
 		return state, nil
 	}
+
+	// 刚扫码得到的 token 先经 login_by_token 交换一次：概念版客户端在登录后
+	// 都会刷新登录态拿 t1/vip_token；紧随其后的资料、歌单请求依赖完整会话。
+	// 用返回的 token/userid 覆盖内存会话；失败则恢复扫码 token，
+	// 避免刷新失败把刚拿到的登录态清空、随后把空会话写进文件。
+	qrToken, qrUserID := a.client.Cookie().Token, a.client.Cookie().UserID
+	if info, rerr := a.client.loginByToken(ctx, qrToken, state.UserID, ""); rerr == nil {
+		if strings.TrimSpace(info.UserID) != "" {
+			state.UserID = strings.TrimSpace(info.UserID)
+		}
+		if strings.TrimSpace(info.T1) != "" {
+			a.mu.Lock()
+			a.t1 = strings.TrimSpace(info.T1)
+			a.mu.Unlock()
+		}
+	} else {
+		a.client.SetSession(qrToken, qrUserID)
+	}
+
 	if state.Nickname == "" {
 		if user, perr := a.client.Profile(ctx); perr == nil {
 			state.Nickname = user.Nickname
@@ -487,7 +509,8 @@ func (a *Account) LoginQRPoll(ctx context.Context, key string) (LoginState, erro
 	return state, nil
 }
 
-// Profile 读取当前用户资料；token 失效时用捕获的旧 token 自动刷新一次再重试。
+// Profile 读取当前用户资料。token 失效或资料响应为空时，
+// 用捕获的旧 token 自动刷新一次再重试。
 func (a *Account) Profile(ctx context.Context) (User, error) {
 	ctx, cancel := a.callContext(ctx)
 	defer cancel()
@@ -501,7 +524,8 @@ func (a *Account) Profile(ctx context.Context) (User, error) {
 		}
 		return user, nil
 	}
-	if !errors.Is(err, ErrNotLoggedIn) || strings.TrimSpace(oldToken) == "" {
+	retryable := errors.Is(err, ErrNotLoggedIn) || errors.Is(err, ErrProfileEmpty)
+	if !retryable || strings.TrimSpace(oldToken) == "" {
 		if errors.Is(err, ErrNotLoggedIn) {
 			_ = a.clearPersisted()
 		}

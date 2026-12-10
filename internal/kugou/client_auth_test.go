@@ -230,12 +230,16 @@ func TestRefreshSessionInvalidLoginClearsMemory(t *testing.T) {
 }
 
 func TestAccountQrLoginPersistsSession(t *testing.T) {
+	var refreshCalls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v2/get_userinfo_qrcode":
-			_, _ = io.WriteString(w, `{"status":1,"data":{"status":4,"token":"TOK-9","userid":777}}`)
+			_, _ = io.WriteString(w, `{"status":1,"data":{"status":4,"token":"TOK-9","userid":777,"nickname":"小明"}}`)
+		case "/v5/login_by_token":
+			refreshCalls++
+			_, _ = io.WriteString(w, `{"status":1,"data":{"token":"TOK-9","userid":777,"t1":"T1-9"}}`)
 		case "/v3/get_my_info":
-			_, _ = io.WriteString(w, `{"status":1,"data":{"nickname":"小明","pic":"https://img/x.jpg","userid":777,"vip_type":"6"}}`)
+			_, _ = io.WriteString(w, `{"status":1,"data":{"nickname":"小明","pic":"https://img/x.jpg","vip_type":"6"}}`)
 		default:
 			t.Errorf("意外路径 %q", r.URL.Path)
 			_, _ = io.WriteString(w, `{"status":1,"data":{}}`)
@@ -265,6 +269,12 @@ func TestAccountQrLoginPersistsSession(t *testing.T) {
 	if state.Status != LoginOK || state.Nickname != "小明" || state.UserID != "777" {
 		t.Fatalf("登录状态 = %+v", state)
 	}
+	if refreshCalls != 1 {
+		t.Fatalf("扫码成功应刷新一次会话，实际 %d 次", refreshCalls)
+	}
+	if a.t1 != "T1-9" {
+		t.Fatalf("刷新后的 t1 = %q，want T1-9", a.t1)
+	}
 
 	sess, ok, err := config.LoadSession(sessionPath)
 	if err != nil || !ok {
@@ -279,6 +289,51 @@ func TestAccountQrLoginPersistsSession(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("会话权限 = %o，期望 600", perm)
+	}
+}
+
+// TestAccountQrLoginRefreshFailureStillLogsIn 保证 login_by_token 失败时
+// 扫码 token 仍会落盘，不把可用的登录态丢掉。
+func TestAccountQrLoginRefreshFailureStillLogsIn(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/get_userinfo_qrcode":
+			_, _ = io.WriteString(w, `{"status":1,"data":{"status":4,"token":"TOK-9","userid":777,"nickname":"小明"}}`)
+		case "/v5/login_by_token":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"status":0,"error_code":20017}`)
+		default:
+			t.Errorf("意外路径 %q", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	redirectLogin(t, server.URL)
+
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	cfg := DefaultConfig()
+	cfg.BaseURL = server.URL
+	cfg.SignSalt = "testsalt"
+	cfg.WebSalt = "websalt"
+	cfg.Device = testDevice()
+	cfg.Now = func() time.Time { return time.Unix(1700000000, 0) }
+	cfg.RetryBackoff = time.Millisecond
+	a, err := NewAccount(cfg, sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := a.LoginQRPoll(context.Background(), "k")
+	if err != nil {
+		t.Fatalf("刷新失败不应阻断扫码登录: %v", err)
+	}
+	if state.Status != LoginOK || state.Nickname != "小明" {
+		t.Fatalf("登录状态 = %+v", state)
+	}
+	sess, ok, _ := config.LoadSession(sessionPath)
+	if !ok || sess.Token != "TOK-9" {
+		t.Fatalf("扫码 token 未落盘：%+v ok=%v", sess, ok)
+	}
+	if a.Client().Cookie().Token != "TOK-9" {
+		t.Fatal("登录成功后内存会话应保留扫码 token")
 	}
 }
 
@@ -355,6 +410,63 @@ func TestAccountWithoutTokenIsLoggedOut(t *testing.T) {
 	}
 	if _, err := a.Profile(context.Background()); !errors.Is(err, ErrNotLoggedIn) {
 		t.Fatalf("未登录错误 = %v", err)
+	}
+}
+
+func TestAccountProfileRefreshesWhenDataEmpty(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		profiles  int
+		refreshed bool
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v3/get_my_info":
+			mu.Lock()
+			profiles++
+			n := profiles
+			mu.Unlock()
+			if n == 1 {
+				_, _ = io.WriteString(w, `{"status":1,"error_code":0,"data":null}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"status":1,"data":{"nickname":"新昵称","pic":"p","user_type":13}}`)
+		case "/v5/login_by_token":
+			mu.Lock()
+			refreshed = true
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"status":1,"data":{"token":"NEW","userid":42,"t1":"T1"}}`)
+		default:
+			t.Errorf("意外路径 %q", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	redirectLogin(t, server.URL)
+
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessionPath, config.Session{Token: "OLD", UserID: "42"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.BaseURL = server.URL
+	cfg.SignSalt = "testsalt"
+	cfg.Device = testDevice()
+	cfg.Now = func() time.Time { return time.Unix(1700000000, 0) }
+	cfg.RetryBackoff = time.Millisecond
+	a, err := NewAccount(cfg, sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	user, err := a.Profile(context.Background())
+	if err != nil {
+		t.Fatalf("空资料应刷新后重试: %v", err)
+	}
+	if !refreshed {
+		t.Fatal("空资料未触发 login_by_token 刷新")
+	}
+	if user.Nickname != "新昵称" || user.UserID != "42" || user.VIPType != "VIP" {
+		t.Fatalf("资料 = %+v", user)
 	}
 }
 
