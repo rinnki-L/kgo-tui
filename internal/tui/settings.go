@@ -8,15 +8,139 @@ import (
 
 	"github.com/rinnki-L/kgo-tui/internal/config"
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
+	"github.com/rinnki-L/kgo-tui/internal/player"
 	"github.com/rinnki-L/kgo-tui/internal/theme"
 )
 
 // settingsRows 是设置页的固定行数（版本行为只读信息）。
 const (
-	settingsRows       = 7
-	settingsVolumeRow  = 5
-	settingsVersionRow = 6
+	settingsRows         = 8
+	settingsVolumeRow    = 5
+	settingsVersionRow   = 6
+	settingsEqualizerRow = 7
 )
+
+// equalizerFreqLabels 是 10 段 EQ 的频率标签，与 player.EqualizerBands 对齐。
+var equalizerFreqLabels = [player.EqualizerBands]string{
+	"31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
+}
+
+// equalizerBarGlyphs 把 -12..+12 dB 映射成 5 档小条形；0 dB 用中点表示。
+var equalizerBarGlyphs = [5]string{"▁", "▂", "▄", "▆", "█"}
+
+// equalizerSetter 是播放器的可选窄接口；没有实现的播放器跳过应用并提示。
+type equalizerSetter interface {
+	SetEqualizer([]float64)
+}
+
+// equalizerBands 返回 10 段增益副本；空或长度不符时按全平处理。
+func equalizerBands(s config.Settings) []float64 {
+	out := make([]float64, player.EqualizerBands)
+	if len(s.Equalizer) != player.EqualizerBands {
+		return out
+	}
+	for i := range out {
+		g := s.Equalizer[i]
+		if g < player.EqualizerMinGain {
+			g = player.EqualizerMinGain
+		}
+		if g > player.EqualizerMaxGain {
+			g = player.EqualizerMaxGain
+		}
+		out[i] = g
+	}
+	return out
+}
+
+// equalizerBar 返回单段增益的小条形；0 dB 显示中点。
+func equalizerBar(g float64) string {
+	if g == 0 {
+		return "·"
+	}
+	level := int((mathAbs(g)/player.EqualizerMaxGain)*4 + 0.5)
+	if level < 1 {
+		level = 1
+	}
+	if level > 4 {
+		level = 4
+	}
+	return equalizerBarGlyphs[level]
+}
+
+func mathAbs(v float64) float64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// applyEqualizer 把当前设置应用到播放器；notify 为 true 时把不支持提示写进状态。
+func (m *Model) applyEqualizer(notify bool) bool {
+	setter, ok := m.playback.(equalizerSetter)
+	if !ok || m.playback == nil {
+		if notify {
+			m.equalizerNote = "当前播放器不支持均衡器，偏好已保存但未生效"
+			m.status += " · " + m.equalizerNote
+		}
+		return false
+	}
+	m.equalizerNote = ""
+	setter.SetEqualizer(equalizerBands(m.settings))
+	return true
+}
+
+// adjustEqualizerBand 调当前段 1 dB；delta 只接受 ±1，越界夹到 -12..+12。
+func (m *Model) adjustEqualizerBand(delta int) tea.Cmd {
+	bands := equalizerBands(m.settings)
+	idx := m.eqBand
+	if idx < 0 || idx >= len(bands) {
+		idx = 0
+	}
+	next := bands[idx] + float64(delta)
+	if next < player.EqualizerMinGain {
+		next = player.EqualizerMinGain
+	}
+	if next > player.EqualizerMaxGain {
+		next = player.EqualizerMaxGain
+	}
+	bands[idx] = next
+	return m.setEqualizerBands(bands, fmt.Sprintf("均衡器 %s：%+.0f dB · 即时保存", equalizerFreqLabels[idx], next))
+}
+
+// resetEqualizerBand 把当前段复位到 0 dB。
+func (m *Model) resetEqualizerBand() tea.Cmd {
+	bands := equalizerBands(m.settings)
+	idx := m.eqBand
+	if idx < 0 || idx >= len(bands) {
+		idx = 0
+	}
+	bands[idx] = 0
+	return m.setEqualizerBands(bands, "均衡器 "+equalizerFreqLabels[idx]+"：已复位 0 dB")
+}
+
+// flattenEqualizer 一次把所有段归零（全平旁路）。
+func (m *Model) flattenEqualizer() tea.Cmd {
+	return m.setEqualizerBands(make([]float64, player.EqualizerBands), "均衡器：已全平（旁路）")
+}
+
+func (m *Model) setEqualizerBands(bands []float64, status string) tea.Cmd {
+	m.settings.Equalizer = append([]float64(nil), bands...)
+	m.applyEqualizer(true)
+	m.status = status
+	if m.settingsSaving {
+		m.settingsDirty = true
+		return nil
+	}
+	return m.persistSettings()
+}
+
+// moveEqualizerBand 在 10 段之间左右移动光标；到头后循环。
+func (m *Model) moveEqualizerBand(delta int) {
+	n := player.EqualizerBands
+	m.eqBand = (m.eqBand + delta + n) % n
+	m.status = fmt.Sprintf("均衡器：%s Hz · %+.0f dB · 0/m 复位 · x 全平",
+		equalizerFreqLabels[m.eqBand], equalizerBands(m.settings)[m.eqBand])
+}
 
 // 音质取值与标签，索引与 config.Settings.Quality 字符串一一对应。
 var (
@@ -171,6 +295,7 @@ func (m *Model) adjustSettings(delta int) tea.Cmd {
 		m.settings.Shuffle = !m.settings.Shuffle
 		m.syncQueueShuffle()
 		m.status = "随机播放：" + onOff(m.settings.Shuffle)
+		m.publishDesktop()
 	case 3:
 		mode := theme.ModeDark
 		if themeModeFromSetting(m.settings.Theme) == theme.ModeDark {
@@ -198,6 +323,9 @@ func (m *Model) adjustSettings(delta int) tea.Cmd {
 	case settingsVersionRow:
 		m.status = "kgo-tui " + Version + " · 检查更新属于 phase 2"
 		return nil
+	case settingsEqualizerRow:
+		m.status = "均衡器 · ←/→ 选段 · +/- 调 1 dB · 0/m 复位当前段 · x 全平"
+		return nil
 	default:
 		return nil
 	}
@@ -212,6 +340,7 @@ func (m *Model) toggleShuffleShortcut() tea.Cmd {
 	m.settings.Shuffle = !m.settings.Shuffle
 	m.syncQueueShuffle()
 	m.status = "随机播放：" + onOff(m.settings.Shuffle)
+	m.publishDesktop()
 	return m.persistSettings()
 }
 
@@ -252,13 +381,23 @@ func (m *Model) persistSettings() tea.Cmd {
 func (m *Model) onSettingsSavedMsg(msg settingsSavedMsg) tea.Cmd {
 	m.settingsSaving = false
 	if msg.err != nil {
+		m.settingsDirty = false
 		m.settingsNote = "保存失败：" + msg.err.Error()
 		m.status = "设置保存失败：" + msg.err.Error() + " · 请检查配置目录权限"
 		return nil
 	}
 	m.settingsNote = ""
+	// 保存期间又调了均衡器：用最新值补一次，避免最后一次改动丢盘。
+	if m.settingsDirty {
+		m.settingsDirty = false
+		return m.persistSettings()
+	}
 	if m.page == PageSettings {
-		m.status = "已保存设置 · 图片协议下次启动生效"
+		if m.equalizerNote != "" {
+			m.status = m.equalizerNote
+		} else {
+			m.status = "已保存设置 · 图片协议下次启动生效"
+		}
 	}
 	return nil
 }
@@ -307,7 +446,32 @@ func (m Model) settingsRowValues() [settingsRows][3]string {
 	volume := fmt.Sprintf("%d%%", m.volume)
 	rows[settingsVolumeRow] = [3]string{"音量", volume, "‹ " + volume + " ›（即时保存）"}
 	rows[settingsVersionRow] = [3]string{"版本", Version, "kgo-tui " + Version}
+	eq := m.equalizerRowDisplay()
+	rows[settingsEqualizerRow] = [3]string{"均衡器", eq, eq}
 	return rows
+}
+
+// equalizerRowDisplay 用 10 段小条形展示增益；当前段用方括号标出。
+// 宽屏附带频率，窄屏只画条形，详细频率放在状态栏与提示里。
+func (m Model) equalizerRowDisplay() string {
+	bands := equalizerBands(m.settings)
+	idx := m.eqBand
+	if idx < 0 || idx >= len(bands) {
+		idx = 0
+	}
+	wide := m.layout.ContentWidth >= 70
+	parts := make([]string, len(bands))
+	for i, g := range bands {
+		token := equalizerBar(g)
+		if wide {
+			token = equalizerFreqLabels[i] + token
+		}
+		if i == idx {
+			token = "[" + token + "]"
+		}
+		parts[i] = token
+	}
+	return strings.Join(parts, " ")
 }
 
 // ---- 渲染 ----
@@ -347,6 +511,12 @@ func (m Model) settingsLines(innerW, innerH int) []string {
 func settingsNotes(m Model) []string {
 	notes := []string{
 		"主题、音量与播放偏好即时保存；图片协议下次启动生效",
+	}
+	if m.settingsCursor == settingsEqualizerRow {
+		notes = append(notes, "均衡器：←/→ 选段 · +/- 1 dB（-12..+12）· 0/m 复位 · x 全平")
+	}
+	if m.equalizerNote != "" {
+		notes = append(notes, m.equalizerNote)
 	}
 	if m.settingsNote != "" {
 		notes = append(notes, m.settingsNote)

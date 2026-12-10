@@ -43,6 +43,7 @@ func (m *Model) setVolumePercent(v int) tea.Cmd {
 		m.playback.SetVolume(float64(v) / 100)
 	}
 	m.status = fmt.Sprintf("音量 %d%%", v)
+	m.publishDesktop()
 	return m.saveVolumeCmd()
 }
 

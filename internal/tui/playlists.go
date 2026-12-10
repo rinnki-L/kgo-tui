@@ -141,6 +141,9 @@ func (m *Model) pageEntryCmd() tea.Cmd {
 		if m.api != nil && !m.profile.loaded && !m.profile.loading && m.auth != authLoggedOut {
 			cmds = append(cmds, m.reloadProfile())
 		}
+		if m.auth == authLoggedIn && m.vipSupported() && !m.vip.loaded && !m.vip.loading {
+			cmds = append(cmds, m.reloadVIP())
+		}
 		return tea.Batch(cmds...)
 	}
 	return nil

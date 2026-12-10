@@ -276,7 +276,11 @@ func (m *Model) onProfileMsg(msg profileMsg) tea.Cmd {
 	if m.page == PageAccount {
 		m.status = "已登录：" + displayNickname(msg.user) + " · F9/L 退出登录 · r 刷新"
 	}
-	return m.refreshAvatar(msg.user.AvatarURL)
+	cmds := []tea.Cmd{m.refreshAvatar(msg.user.AvatarURL)}
+	if cmd := m.reloadVIP(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	return tea.Batch(cmds...)
 }
 
 func displayNickname(u kugou.User) string {
@@ -480,6 +484,8 @@ func (m *Model) onLogoutMsg(msg logoutMsg) {
 func (m *Model) applyLoggedOut(persisted bool, _ error) {
 	m.auth = authLoggedOut
 	m.profile = profileState{loaded: true}
+	m.vipGen++
+	m.vip = vipState{}
 	m.clearAvatar()
 	m.daily = dailyState{}
 	m.playlists = nil

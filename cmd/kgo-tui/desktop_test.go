@@ -9,6 +9,7 @@ import (
 	"github.com/rinnki-L/kgo-tui/internal/desktop"
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
 	"github.com/rinnki-L/kgo-tui/internal/player"
+	"github.com/rinnki-L/kgo-tui/internal/tui"
 )
 
 func TestDesktopStateMapping(t *testing.T) {
@@ -190,5 +191,55 @@ func TestDesktopRuntimeCloseClosesNotifierOnce(t *testing.T) {
 	rt.Close()
 	if fn.closes != 1 {
 		t.Fatalf("通知客户端 Close 调用 %d 次，应幂等 1 次", fn.closes)
+	}
+}
+
+// TestDesktopPortAdapterTriggersTrackNotification 验证 TUI 的 DesktopState 经
+// 适配器进入 desktopRuntime.Publish 后，只在曲目变化且进入播放态时发切歌通知。
+func TestDesktopPortAdapterTriggersTrackNotification(t *testing.T) {
+	fn := &fakeNotifier{}
+	rt := &desktopRuntime{
+		notifier:  fn,
+		notifyCfg: desktop.NotificationConfig{EnableNotifications: true, NotifyTrackChange: true},
+	}
+	port := &desktopPortAdapter{rt: rt}
+	port.Publish(tui.DesktopState{
+		HasTrack: true, TrackID: "a", Title: "A", Status: player.StatusPlaying,
+	})
+	port.Publish(tui.DesktopState{
+		HasTrack: true, TrackID: "a", Title: "A", Status: player.StatusPlaying,
+	})
+	if got := fn.snapshot(); len(got) != 1 {
+		t.Fatalf("同一曲目只应通知一次，得到 %d", len(got))
+	}
+	port.Publish(tui.DesktopState{
+		HasTrack: true, TrackID: "b", Title: "B", Status: player.StatusPlaying,
+	})
+	if got := fn.snapshot(); len(got) != 2 {
+		t.Fatalf("新曲目应触发切歌通知，得到 %d", len(got))
+	}
+}
+
+func TestDesktopRequestMapping(t *testing.T) {
+	cases := []struct {
+		in   desktop.RequestKind
+		want tui.DesktopActionKind
+	}{
+		{desktop.Play, tui.DesktopPlay},
+		{desktop.Pause, tui.DesktopPause},
+		{desktop.PlayPause, tui.DesktopPlayPause},
+		{desktop.Stop, tui.DesktopStop},
+		{desktop.Next, tui.DesktopNext},
+		{desktop.Prev, tui.DesktopPrev},
+		{desktop.Seek, tui.DesktopSeek},
+		{desktop.SetPosition, tui.DesktopSetPosition},
+		{desktop.SetVolume, tui.DesktopSetVolume},
+		{desktop.SetShuffle, tui.DesktopSetShuffle},
+		{desktop.Quit, tui.DesktopQuit},
+	}
+	for _, c := range cases {
+		if got := desktopAction(desktop.Request{Kind: c.in}).Kind; got != c.want {
+			t.Errorf("desktopAction(%v).Kind = %v, want %v", c.in, got, c.want)
+		}
 	}
 }

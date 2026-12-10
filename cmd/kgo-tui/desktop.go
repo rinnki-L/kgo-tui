@@ -10,9 +10,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/rinnki-L/kgo-tui/internal/desktop"
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
 	"github.com/rinnki-L/kgo-tui/internal/player"
+	"github.com/rinnki-L/kgo-tui/internal/tui"
 )
 
 // buildVersion 可由 -ldflags "-X main.buildVersion=v1.2.3" 注入，默认值保持不变；
@@ -50,6 +53,10 @@ type desktopRuntime struct {
 	mu     sync.Mutex
 	warned map[desktop.RequestKind]bool
 
+	// TUI 桥接：program.Send 由 main 在 Program 创建后注入。未注入时丢弃请求并记日志。
+	senderMu sync.Mutex
+	sender   func(tea.Msg)
+
 	// 通知状态：上次播放状态用于识别 Error 跃迁；最近曲目用于切歌判定与 MPRIS 元数据。
 	stateMu     sync.Mutex
 	lastStatus  player.Status
@@ -57,6 +64,10 @@ type desktopRuntime struct {
 	track       desktop.Track
 	hasTrack    bool
 	lastTrackID string
+
+	// TUI 最近发布的快照；follow 轮询时合并它，避免覆盖 TUI 的元数据与 SeekSeq。
+	tuiMu   sync.Mutex
+	tuiSnap *desktop.Snapshot
 
 	// cmd 侧显式 seek 的序号与目标位置；TUI 接线后由 TUI 自己的 SeekSeq 取代。
 	seekSeq atomic.Uint64
@@ -138,9 +149,103 @@ func (rt *desktopRuntime) Publish(snap desktop.Snapshot) {
 		return
 	}
 	rt.rememberTrack(snap)
+	rt.tuiMu.Lock()
+	cp := snap
+	cp.Track.Artists = append([]string(nil), snap.Track.Artists...)
+	rt.tuiSnap = &cp
+	rt.tuiMu.Unlock()
 	if rt.svc != nil {
 		rt.svc.Publish(snap)
 	}
+}
+
+// desktopPortAdapter 把 tui.DesktopState 适配成 desktop.Snapshot 并交给运行时。
+type desktopPortAdapter struct{ rt *desktopRuntime }
+
+// Publish 实现 tui.DesktopPort；rt 未就绪时是 no-op。
+func (a *desktopPortAdapter) Publish(s tui.DesktopState) {
+	if a == nil || a.rt == nil {
+		return
+	}
+	a.rt.Publish(snapshotFromTUI(s))
+}
+
+func snapshotFromTUI(s tui.DesktopState) desktop.Snapshot {
+	return desktop.Snapshot{
+		HasTrack: s.HasTrack,
+		Track: desktop.Track{
+			ID:       s.TrackID,
+			Title:    s.Title,
+			Artists:  append([]string(nil), s.Artists...),
+			Album:    s.Album,
+			Duration: s.Duration,
+		},
+		State:    desktopState(s.Status),
+		Position: s.Position,
+		Volume:   s.Volume,
+		Shuffle:  s.Shuffle,
+		CanNext:  s.CanNext,
+		CanPrev:  s.CanPrev,
+		CanSeek:  s.CanSeek,
+		SeekSeq:  s.SeekSeq,
+	}
+}
+
+// setSender 注入 program.Send；在 Program 创建后调用一次即可。
+func (rt *desktopRuntime) setSender(fn func(tea.Msg)) {
+	if rt == nil {
+		return
+	}
+	rt.senderMu.Lock()
+	rt.sender = fn
+	rt.senderMu.Unlock()
+}
+
+func (rt *desktopRuntime) sendMsg(msg tea.Msg) bool {
+	rt.senderMu.Lock()
+	fn := rt.sender
+	rt.senderMu.Unlock()
+	if fn == nil {
+		return false
+	}
+	fn(msg)
+	return true
+}
+
+// desktopAction 把 desktop.Request 映射为 TUI 动作；队列相关动作不再直接改播放器。
+func desktopAction(req desktop.Request) tui.DesktopActionMsg {
+	msg := tui.DesktopActionMsg{
+		TrackID:  req.TrackID,
+		Offset:   req.Offset,
+		Position: req.Position,
+		Volume:   req.Volume,
+		Shuffle:  req.Shuffle,
+	}
+	switch req.Kind {
+	case desktop.Play:
+		msg.Kind = tui.DesktopPlay
+	case desktop.Pause:
+		msg.Kind = tui.DesktopPause
+	case desktop.PlayPause:
+		msg.Kind = tui.DesktopPlayPause
+	case desktop.Stop:
+		msg.Kind = tui.DesktopStop
+	case desktop.Next:
+		msg.Kind = tui.DesktopNext
+	case desktop.Prev:
+		msg.Kind = tui.DesktopPrev
+	case desktop.Seek:
+		msg.Kind = tui.DesktopSeek
+	case desktop.SetPosition:
+		msg.Kind = tui.DesktopSetPosition
+	case desktop.SetVolume:
+		msg.Kind = tui.DesktopSetVolume
+	case desktop.SetShuffle:
+		msg.Kind = tui.DesktopSetShuffle
+	case desktop.Quit:
+		msg.Kind = tui.DesktopQuit
+	}
+	return msg
 }
 
 // rememberTrack 保存最近一次由 TUI 发布的曲目元数据，供 follow 的轮询快照复用。
@@ -164,6 +269,17 @@ func (rt *desktopRuntime) rememberTrack(snap desktop.Snapshot) {
 	if shouldNotify && rt.notifyCfg.NotifyTrackChange && rt.notifier != nil {
 		rt.notifier.Notify(desktop.TrackNotification(track))
 	}
+}
+
+func (rt *desktopRuntime) lastTUI() (desktop.Snapshot, bool) {
+	rt.tuiMu.Lock()
+	defer rt.tuiMu.Unlock()
+	if rt.tuiSnap == nil {
+		return desktop.Snapshot{}, false
+	}
+	snap := *rt.tuiSnap
+	snap.Track.Artists = append([]string(nil), snap.Track.Artists...)
+	return snap, true
 }
 
 func (rt *desktopRuntime) currentTrack() (desktop.Track, bool) {
@@ -215,6 +331,25 @@ func (rt *desktopRuntime) publishPlayback() {
 		pos := time.Duration(rt.seekPos.Load())
 		if rt.seekSeq.Load() > 0 {
 			snap.Position = pos
+		}
+	}
+	// 合并 TUI 最近快照：元数据、音量、随机、Can* 与 SeekSeq 以 TUI 为准。
+	if ts, ok := rt.lastTUI(); ok {
+		snap.HasTrack = ts.HasTrack
+		if ts.HasTrack {
+			snap.Track = ts.Track
+			if st.Duration > 0 {
+				snap.Track.Duration = st.Duration
+			}
+		}
+		snap.Volume = ts.Volume
+		snap.Shuffle = ts.Shuffle
+		snap.CanNext = ts.CanNext
+		snap.CanPrev = ts.CanPrev
+		snap.CanSeek = ts.CanSeek
+		snap.SeekSeq = ts.SeekSeq
+		if ts.SeekSeq > 0 {
+			snap.Position = ts.Position
 		}
 	}
 	rt.svc.Publish(snap)
@@ -284,7 +419,9 @@ func (rt *desktopRuntime) bridge() {
 			if !ok {
 				return
 			}
-			rt.handle(req)
+			if !rt.sendMsg(desktopAction(req)) {
+				rt.warnUnhandled(req.Kind)
+			}
 		}
 	}
 }

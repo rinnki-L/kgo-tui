@@ -171,6 +171,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case profileMsg:
 		return m, m.onProfileMsg(msg)
 
+	case vipMsg:
+		m.onVIPMsg(msg)
+		return m, nil
+
 	case avatarMsg:
 		m.onAvatarMsg(msg)
 		return m, nil
@@ -213,6 +217,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case settingsSavedMsg:
 		return m, m.onSettingsSavedMsg(msg)
+
+	case DesktopActionMsg:
+		return m, m.onDesktopAction(msg)
 
 	case volumeSavedMsg:
 		m.onVolumeSavedMsg(msg)
@@ -423,18 +430,30 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "left", "h":
 		if m.page == PageSettings {
+			if m.settingsCursor == settingsEqualizerRow {
+				m.moveEqualizerBand(-1)
+				return m, nil
+			}
 			return m, m.adjustSettings(-1)
 		}
 		m.seek(-10 * time.Second)
 		return m, nil
 	case "right":
 		if m.page == PageSettings {
+			if m.settingsCursor == settingsEqualizerRow {
+				m.moveEqualizerBand(1)
+				return m, nil
+			}
 			return m, m.adjustSettings(1)
 		}
 		m.seek(10 * time.Second)
 		return m, nil
 	case "l":
 		if m.page == PageSettings {
+			if m.settingsCursor == settingsEqualizerRow {
+				m.moveEqualizerBand(1)
+				return m, nil
+			}
 			return m, m.adjustSettings(1)
 		}
 		m.seek(10 * time.Second)
@@ -443,8 +462,14 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "space":
 		return m, m.togglePlay()
 	case "+", "=":
+		if m.page == PageSettings && m.settingsCursor == settingsEqualizerRow {
+			return m, m.adjustEqualizerBand(1)
+		}
 		return m, m.adjustVolumeBy(volumeStep)
 	case "-", "_":
+		if m.page == PageSettings && m.settingsCursor == settingsEqualizerRow {
+			return m, m.adjustEqualizerBand(-1)
+		}
 		return m, m.adjustVolumeBy(-volumeStep)
 
 	case "r":
@@ -470,11 +495,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, m.reloadAccounts())
 			}
 			if m.auth == authLoggedIn {
-				// r 同时重试加载失败的头像；已加载成功的图保留，避免闪烁。
+				// r 同时重试加载失败的头像与会员详情；已加载成功的图保留，避免闪烁。
 				if m.avatar.err != nil {
 					m.clearAvatar()
 				}
-				cmds = append(cmds, m.reloadProfile())
+				cmds = append(cmds, m.reloadProfile(), m.reloadVIP())
 			} else if !m.accountSectionVisible() {
 				cmds = append(cmds, m.startQR())
 			}
@@ -518,6 +543,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "f 仅在歌单详情或播放队列把曲目加入其他歌单"
 		return m, nil
 	case "x", "delete":
+		if m.page == PageSettings && m.settingsCursor == settingsEqualizerRow {
+			return m, m.flattenEqualizer()
+		}
 		if m.page == PageQueue {
 			return m, m.removeQueueSelected()
 		}
@@ -526,6 +554,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.status = "当前页没有可移除项 · x 仅用于播放队列与歌单详情"
+		return m, nil
+	case "0", "m":
+		if m.page == PageSettings && m.settingsCursor == settingsEqualizerRow {
+			return m, m.resetEqualizerBand()
+		}
+		m.status = "0/m 仅在设置页均衡器行用于复位当前段 · 按 ? 查看键位"
 		return m, nil
 	case "s":
 		return m, m.toggleShuffleShortcut()
@@ -1136,6 +1170,7 @@ func (m *Model) togglePlay() tea.Cmd {
 	if st.Status == player.StatusPlaying {
 		_ = m.playback.Pause()
 		m.status = "已暂停 · Space 继续"
+		m.publishDesktop()
 		return m.ensureTick()
 	}
 	// FM 起播失败后 Space 重试当前推荐，而不是去碰旧的播放队列。
@@ -1151,6 +1186,7 @@ func (m *Model) togglePlay() tea.Cmd {
 	}
 	_ = m.playback.Play()
 	m.status = "继续播放 · Space 暂停"
+	m.publishDesktop()
 	return m.ensureTick()
 }
 
@@ -1160,7 +1196,8 @@ func (m *Model) seek(d time.Duration) {
 	}
 	st := m.playback.State()
 	pos := st.Position + d
-	m.playback.Seek(pos)
+	_ = m.playback.Seek(pos)
+	m.markDesktopSeek(pos)
 	m.status = "跳转到 " + fmtTime(pos)
 }
 
@@ -1169,6 +1206,7 @@ func (m *Model) seekTo(pos time.Duration) {
 		return
 	}
 	_ = m.playback.Seek(pos)
+	m.markDesktopSeek(pos)
 	m.status = "跳转到 " + fmtTime(pos)
 }
 

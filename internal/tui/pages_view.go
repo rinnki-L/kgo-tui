@@ -412,6 +412,14 @@ func (m Model) accountHubScene(innerW, innerH int) accountScene {
 		if m.profile.loading {
 			meta += " · 正在刷新资料…"
 		}
+		if m.vipSupported() {
+			switch {
+			case m.vip.loading && !m.vip.loaded:
+				meta += " · VIP 读取中…"
+			case m.vip.loaded && m.vip.err == nil:
+				meta += " · " + vipSummary(m.vip.status)
+			}
+		}
 		lines = append(lines, m.styles.Muted.Render(truncateText(meta, max(1, innerW))))
 	} else {
 		lines = append(lines, m.styles.Warning.Render("○ 未登录"))
@@ -552,15 +560,12 @@ func (m Model) accountProfileScene(innerW, innerH int) accountScene {
 		lines = append(lines, m.styles.Faint.Render("图片协议已关闭 · 按 p 开启（下次启动生效）"))
 	}
 
-	vip := u.VIPType
-	if strings.TrimSpace(vip) == "" {
-		vip = "未开通"
-	}
+	vip := m.vipText()
 	lines = append(lines,
 		"",
 		m.styles.AccentBold.Render(truncateText(displayNickname(u), max(1, innerW-4))),
 		m.styles.Muted.Render("ID  "+fallback(u.UserID, "—")),
-		m.styles.Muted.Render("VIP "+vip),
+		m.styles.Muted.Render(truncateText(vip, max(1, innerW-4))),
 	)
 	if m.profile.loading {
 		lines = append(lines, m.styles.Faint.Render("正在刷新资料…"))

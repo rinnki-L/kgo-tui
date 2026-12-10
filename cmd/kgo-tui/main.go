@@ -43,7 +43,15 @@ func run() int {
 	// 桌面集成（MPRIS）是可选项：无会话总线/名字被占用时静默降级，不影响 TUI。
 	app.Desktop = startDesktop(app)
 
-	program := tea.NewProgram(tui.New(app.Playback, tuiOptions(app)...))
+	opts := tuiOptions(app)
+	if app.Desktop != nil {
+		opts = append(opts, tui.WithDesktopPort(&desktopPortAdapter{rt: app.Desktop}))
+	}
+	program := tea.NewProgram(tui.New(app.Playback, opts...))
+	// MPRIS 请求经 program.Send 进入 TUI 主循环，与键盘走同一套播放/队列路径。
+	if app.Desktop != nil {
+		app.Desktop.setSender(program.Send)
+	}
 	// 后台补设备 dfid、刷新 token；不阻塞首帧，失败只影响后续在线能力。
 	// 刷新发现未登录时，通过 NoticeMsg 把一次性提示送进运行中的状态栏。
 	app.startSessionRefresh(func(text string) {

@@ -750,6 +750,7 @@ func (m *Model) onPlayResult(msg playResultMsg) tea.Cmd {
 	if msg.err != nil {
 		m.nowPlaying = ""
 		m.nowSong = msg.song
+		m.publishDesktop()
 		if errors.Is(msg.err, kugou.ErrNotLoggedIn) {
 			m.auth = authLoggedOut
 			m.pushModal(newLoginModal("播放在线歌曲需要登录。"))
@@ -762,6 +763,8 @@ func (m *Model) onPlayResult(msg playResultMsg) tea.Cmd {
 	m.nowPlaying = msg.song.Hash
 	m.nowSong = msg.song
 	m.status = "正在播放：" + songLabel(msg.song)
+	// 曲目真正起播后再发布桌面快照：cmd 侧据此发切歌通知并更新 MPRIS 元数据。
+	m.publishDesktop()
 	return m.afterTrackStarted(msg.song)
 }
 
@@ -873,6 +876,7 @@ func (m *Model) onTrackEndMsg(msg trackEndMsg) tea.Cmd {
 	if msg.err != nil {
 		m.nowPlaying = ""
 		m.nowSong = msg.song
+		m.publishDesktop()
 		if errors.Is(msg.err, kugou.ErrNotLoggedIn) {
 			m.auth = authLoggedOut
 			m.pushModal(newLoginModal("播放在线歌曲需要登录。"))
@@ -885,6 +889,8 @@ func (m *Model) onTrackEndMsg(msg trackEndMsg) tea.Cmd {
 	m.nowPlaying = msg.song.Hash
 	m.nowSong = msg.song
 	m.status = "正在播放：" + songLabel(msg.song)
+	// 曲目真正起播后再发布桌面快照：cmd 侧据此发切歌通知并更新 MPRIS 元数据。
+	m.publishDesktop()
 	return m.afterTrackStarted(msg.song)
 }
 

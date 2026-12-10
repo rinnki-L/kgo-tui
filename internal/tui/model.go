@@ -345,9 +345,11 @@ type Model struct {
 
 	detailState playlistDetail
 
-	// 账号页：资料、扫码状态机与退出登录。
+	// 账号页：资料、会员详情、扫码状态机与退出登录。
 	profile     profileState
 	profileGen  uint64
+	vip         vipState
+	vipGen      uint64
 	qr          qrState
 	qrGen       uint64
 	qrExportDir string
@@ -368,7 +370,10 @@ type Model struct {
 	settingsNote    string
 	settingsCursor  int
 	settingsSaving  bool
-	volume          int // 0..100；播放栏、沉浸页、设置页共用
+	settingsDirty   bool   // 保存期间又有改动；完成后再补一次保存
+	eqBand          int    // 均衡器当前段（0..9）
+	equalizerNote   string // 播放器不支持均衡器时的持续提示
+	volume          int    // 0..100；播放栏、沉浸页、设置页共用
 
 	// 播放队列上下文：来源与真实 player.Queue；nowPlaying 用于列表 ♪ 标记。
 	queue           *player.Queue
@@ -425,6 +430,10 @@ type Model struct {
 	playback player.Playback
 	status   string
 
+	// 桌面集成：发布快照与显式 seek 序号；Implementation 由 cmd 注入。
+	desktop        DesktopPort
+	desktopSeekSeq uint64
+
 	tickSeq int
 	ticking bool
 }
@@ -454,6 +463,9 @@ func New(pb player.Playback, opts ...Option) Model {
 	if m.playback != nil {
 		m.playback.SetVolume(float64(m.volume) / 100)
 	}
+	// 设置里的均衡器在构造期应用一次；播放器不支持时静默跳过。
+	m.applyEqualizer(false)
+	m.publishDesktop()
 	return m
 }
 
