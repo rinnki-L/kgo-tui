@@ -1,0 +1,370 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rinnki-L/kgo-tui/internal/audio"
+	"github.com/rinnki-L/kgo-tui/internal/config"
+	"github.com/rinnki-L/kgo-tui/internal/imagecache"
+	"github.com/rinnki-L/kgo-tui/internal/kugou"
+	"github.com/rinnki-L/kgo-tui/internal/player"
+	"github.com/rinnki-L/kgo-tui/internal/theme"
+)
+
+// 签名盐不写进仓库：优先读环境变量，构建时可用
+//
+//	go build -ldflags "-X main.buildSignSalt=... -X main.buildWebSalt=... -X main.buildSignKeySalt=..."
+//
+// 注入；两者都没有时按未配置处理，请求会返回 MissingSaltError，由 TUI 落成可读状态。
+var (
+	buildSignSalt    string
+	buildWebSalt     string
+	buildSignKeySalt string
+)
+
+const (
+	envSignSalt    = "KGO_SIGN_SALT"
+	envWebSalt     = "KGO_WEB_SALT"
+	envSignKeySalt = "KGO_SIGN_KEY_SALT"
+
+	sessionRefreshTimeout = 15 * time.Second
+	deviceRegisterTimeout = 20 * time.Second
+)
+
+// assembleDeps 是装配用到的外部依赖；零值补默认实现，测试可按需替换。
+type assembleDeps struct {
+	DetectMode         func(func(string) string) theme.Mode
+	Getenv             func(string) string
+	Rand               io.Reader
+	LoadOrCreateDevice func(*kugou.DeviceStore, io.Reader) (kugou.Device, bool, error)
+	NewAccount         func(kugou.Config, string) (*kugou.Account, error)
+	OpenSink           func(audio.Format) (audio.Sink, error)
+	NewEngine          func(audio.Sink, ...player.Option) (player.Playback, error)
+	NewHTTPClient      func(concurrency int) *http.Client
+	NewCache           func(imagecache.Options) *imagecache.Cache
+	Logger             logSink
+	Trace              func(step string)
+}
+
+func (d assembleDeps) withDefaults() assembleDeps {
+	if d.DetectMode == nil {
+		d.DetectMode = theme.DetectMode
+	}
+	if d.Getenv == nil {
+		d.Getenv = os.Getenv
+	}
+	if d.Rand == nil {
+		d.Rand = rand.Reader
+	}
+	if d.LoadOrCreateDevice == nil {
+		d.LoadOrCreateDevice = kugou.LoadOrCreateDevice
+	}
+	if d.NewAccount == nil {
+		d.NewAccount = kugou.NewAccount
+	}
+	if d.OpenSink == nil {
+		d.OpenSink = audio.Open
+	}
+	if d.NewEngine == nil {
+		d.NewEngine = func(sink audio.Sink, opts ...player.Option) (player.Playback, error) {
+			return player.NewEngine(sink, opts...)
+		}
+	}
+	if d.NewHTTPClient == nil {
+		d.NewHTTPClient = newHTTPClient
+	}
+	if d.NewCache == nil {
+		d.NewCache = imagecache.New
+	}
+	if d.Trace == nil {
+		d.Trace = func(string) {}
+	}
+	return d
+}
+
+func newHTTPClient(concurrency int) *http.Client {
+	if concurrency <= 0 {
+		concurrency = 4
+	}
+	return &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			MaxIdleConns:          32,
+			MaxIdleConnsPerHost:   concurrency,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
+		},
+	}
+}
+
+// app 是一次进程运行的装配结果；Close 负责退出清理，幂等。
+type app struct {
+	Paths    config.Paths
+	Settings config.Settings
+	Theme    theme.Theme
+	Playback player.Playback
+	API      kugou.MusicAPI
+	Account  *kugou.Account
+	Cache    *imagecache.Cache
+	Logger   logSink
+	Store    *settingsStore
+	Warnings []string
+
+	Authenticated bool
+	AudioFallback bool
+	AudioErr      error
+
+	refreshCancel context.CancelFunc
+	refreshWG     sync.WaitGroup
+
+	closeOnce sync.Once
+	trace     func(string)
+}
+
+// assemble 只做本地构造：读设置/会话/设备，不发起任何网络请求，
+// 因此无会话、无网络都能立即返回可渲染的骨架。真正的会话刷新在
+// startSessionRefresh 里后台进行。
+func assemble(paths config.Paths, settings config.Settings, deps assembleDeps) *app {
+	deps = deps.withDefaults()
+	settings = settings.Normalize()
+
+	a := &app{
+		Paths:    paths,
+		Settings: settings,
+		Theme:    theme.ForMode(pickMode(settings, deps)),
+		Store:    newSettingsStore(paths.SettingsFile, settings),
+		trace:    deps.Trace,
+	}
+	if deps.Logger != nil {
+		a.Logger = deps.Logger
+	} else {
+		lg, err := newLogger(paths.LogDir, time.Now)
+		if err != nil {
+			a.Logger = &stderrLogger{}
+			a.warn("日志目录不可用，回退到 stderr: %v", err)
+		} else {
+			a.Logger = lg
+		}
+	}
+
+	store := kugou.DeviceStoreFor(paths)
+	device, _, devErr := deps.LoadOrCreateDevice(store, deps.Rand)
+	if devErr != nil {
+		a.warn("读取设备身份失败，继续以临时设备启动: %v", devErr)
+	}
+
+	cfg := kugou.DefaultConfig()
+	cfg.Device = device
+	cfg.DeviceStore = store
+	cfg.Concurrency = settings.HTTPConcurrency
+	cfg.Proxy = strings.TrimSpace(deps.Getenv("KUGOU_API_PROXY"))
+	cfg.SignSalt = firstNonEmpty(strings.TrimSpace(deps.Getenv(envSignSalt)), buildSignSalt)
+	cfg.WebSalt = firstNonEmpty(strings.TrimSpace(deps.Getenv(envWebSalt)), buildWebSalt)
+	cfg.SignKeySalt = firstNonEmpty(strings.TrimSpace(deps.Getenv(envSignKeySalt)), buildSignKeySalt)
+	if cfg.SignSalt == "" || cfg.WebSalt == "" || cfg.SignKeySalt == "" {
+		a.warn("未配置概念版签名盐（%s/%s/%s 或构建注入），在线请求将不可用", envSignSalt, envWebSalt, envSignKeySalt)
+	}
+
+	acct, err := deps.NewAccount(cfg, paths.SessionFile)
+	if err != nil {
+		a.warn("构造登录客户端失败，数据层不可用: %v", err)
+	} else {
+		a.Account = acct
+		a.API = &accountAPI{acct: acct, client: acct.Client()}
+		if sessErr := acct.SessionError(); sessErr != nil {
+			a.warn("会话文件损坏，按未登录处理: %v", sessErr)
+		}
+		if _, ok := acct.Session(); ok {
+			a.Authenticated = true
+		}
+	}
+
+	a.Cache = deps.NewCache(imagecache.Options{
+		Client:      deps.NewHTTPClient(settings.HTTPConcurrency),
+		Concurrency: settings.HTTPConcurrency,
+		UserAgent:   "kgo-tui",
+	})
+
+	a.Playback, a.AudioFallback, a.AudioErr = buildPlayback(deps)
+	if a.AudioFallback {
+		a.warn("无音频设备，使用静默播放: %v", a.AudioErr)
+	}
+
+	a.Logger.logf(
+		"启动: 数据层=%t 已登录=%t 音频回退=%t 并发=%d 主题=%s",
+		a.API != nil, a.Authenticated, a.AudioFallback, settings.HTTPConcurrency, settings.Theme,
+	)
+	return a
+}
+
+func pickMode(settings config.Settings, deps assembleDeps) theme.Mode {
+	if m, ok := theme.ParseMode(settings.Theme); ok {
+		return m
+	}
+	return deps.DetectMode(deps.Getenv)
+}
+
+func buildPlayback(deps assembleDeps) (player.Playback, bool, error) {
+	sink, err := deps.OpenSink(audio.DefaultFormat())
+	if err != nil {
+		return player.NewFake(), true, err
+	}
+	pb, err := deps.NewEngine(sink)
+	if err != nil {
+		_ = sink.Close()
+		return player.NewFake(), true, err
+	}
+	return pb, false, nil
+}
+
+// warn 记录一条降级/异常说明：进 Warnings 供测试与日志，同时写日志。
+func (a *app) warn(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	a.Warnings = append(a.Warnings, msg)
+	a.Logger.logf("警告: %s", msg)
+}
+
+// startSessionRefresh 在后台补设备 dfid，并在有会话时调用 login_by_token 刷新。
+// 不阻塞首帧；失败只记日志并保留/清理会话，由 TUI 的 Profile 流程显示未登录。
+func (a *app) startSessionRefresh() {
+	if a.Account == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sessionRefreshTimeout+deviceRegisterTimeout)
+	a.refreshCancel = cancel
+	a.refreshWG.Add(1)
+	go func() {
+		defer a.refreshWG.Done()
+		client := a.Account.Client()
+		if !client.HasDFID() {
+			dctx, dcancel := context.WithTimeout(ctx, deviceRegisterTimeout)
+			_, err := client.RegisterDevice(dctx)
+			dcancel()
+			if err != nil {
+				a.Logger.logf("设备注册失败，播放地址可能不可用: %v", err)
+			} else {
+				a.Logger.logf("设备注册成功，已写入 dfid")
+			}
+		}
+		if !a.Authenticated {
+			return
+		}
+		rctx, rcancel := context.WithTimeout(ctx, sessionRefreshTimeout)
+		_, err := a.Account.Refresh(rctx)
+		rcancel()
+		switch {
+		case err == nil:
+			a.Logger.logf("会话刷新成功")
+		case errors.Is(err, kugou.ErrNotLoggedIn):
+			a.Logger.logf("登录已失效，已清空会话并按未登录处理，请重新扫码")
+		default:
+			a.Logger.logf("会话刷新失败（网络或服务端），保留本地登录态: %v", err)
+		}
+	}()
+}
+
+// Close 是统一退出路径：取消后台刷新 → 关闭播放引擎 → flush 设置 → 关闭日志。
+// q 确认、Ctrl+C、SIGTERM 最终都走到这里；重复调用只执行一次。
+func (a *app) Close() {
+	a.closeOnce.Do(func() {
+		a.trace("cancel-refresh")
+		if a.refreshCancel != nil {
+			a.refreshCancel()
+		}
+		a.refreshWG.Wait()
+
+		a.trace("close-playback")
+		if a.Playback != nil {
+			if err := a.Playback.Close(); err != nil {
+				a.Logger.logf("关闭播放引擎失败: %v", err)
+			}
+		}
+
+		a.trace("flush-settings")
+		if a.Store != nil {
+			if err := a.Store.Flush(); err != nil {
+				a.Logger.logf("退出时保存设置失败: %v", err)
+			}
+		}
+
+		a.Logger.logf("退出清理完成")
+		a.trace("close-logger")
+		if err := a.Logger.Close(); err != nil {
+			// 日志已关闭，只能写 stderr。
+			fmt.Fprintln(os.Stderr, "关闭日志失败:", err)
+		}
+	})
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// settingsStore 在 config.LoadSettings/SaveSettings 之上记录最后一次成功值，
+// 让退出清理可以幂等 flush，而不会用启动时的旧值覆盖用户中途的修改。
+type settingsStore struct {
+	mu     sync.Mutex
+	path   string
+	last   config.Settings
+	load   error
+	saveFn func(config.Settings) error
+	closed bool
+}
+
+func newSettingsStore(path string, fallback config.Settings) *settingsStore {
+	s := &settingsStore{path: path, last: fallback.Normalize()}
+	s.saveFn = func(v config.Settings) error { return config.SaveSettings(path, v) }
+	if loaded, err := config.LoadSettings(path); err == nil {
+		s.last = loaded.Normalize()
+	} else {
+		s.last = loaded.Normalize()
+		s.load = err
+	}
+	return s
+}
+
+func (s *settingsStore) Load() (config.Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.last, s.load
+}
+
+func (s *settingsStore) Save(v config.Settings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("设置存储已关闭")
+	}
+	v = v.Normalize()
+	if err := s.saveFn(v); err != nil {
+		return err
+	}
+	s.last = v
+	return nil
+}
+
+// Flush 在退出前再写一次最后成功值，兼容文件被外部改坏的情况。
+func (s *settingsStore) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	return s.saveFn(s.last)
+}

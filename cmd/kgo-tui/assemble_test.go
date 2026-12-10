@@ -1,0 +1,284 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rinnki-L/kgo-tui/internal/audio"
+	"github.com/rinnki-L/kgo-tui/internal/config"
+	"github.com/rinnki-L/kgo-tui/internal/kugou"
+	"github.com/rinnki-L/kgo-tui/internal/player"
+)
+
+type testLogger struct {
+	mu    sync.Mutex
+	lines []string
+	close int
+}
+
+func (l *testLogger) logf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+
+func (l *testLogger) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.close++
+	return nil
+}
+
+func (l *testLogger) has(substr string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, line := range l.lines {
+		if strings.Contains(line, substr) {
+			return true
+		}
+	}
+	return false
+}
+
+func testPaths(t *testing.T) config.Paths {
+	t.Helper()
+	root := t.TempDir()
+	return config.Paths{
+		ConfigDir:    filepath.Join(root, "config"),
+		CacheDir:     filepath.Join(root, "cache"),
+		DataDir:      filepath.Join(root, "data"),
+		LogDir:       filepath.Join(root, "data", "logs"),
+		SettingsFile: filepath.Join(root, "config", "config.json"),
+		SessionFile:  filepath.Join(root, "config", "session.json"),
+	}
+}
+
+func testDeps(lg logSink) assembleDeps {
+	return assembleDeps{
+		Getenv: func(string) string { return "" },
+		Rand:   zeroReader{},
+		OpenSink: func(audio.Format) (audio.Sink, error) {
+			return nil, fmt.Errorf("no sound card")
+		},
+		Logger: lg,
+	}
+}
+
+// zeroReader 让设备生成走确定性路径（全 0 也能生成合法 UUID v4）。
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 0
+	}
+	return len(p), nil
+}
+
+func TestAssembleWithoutSessionIsNonBlocking(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	lg := &testLogger{}
+
+	start := time.Now()
+	app := assemble(paths, config.DefaultSettings(), testDeps(lg))
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("assemble 耗时 %v，疑似同步网络调用", elapsed)
+	}
+	defer app.Close()
+
+	if app.API == nil {
+		t.Fatal("API 未装配")
+	}
+	if app.Authenticated {
+		t.Fatal("无会话时不应标记为已登录")
+	}
+	if app.Playback == nil {
+		t.Fatal("播放实现为空")
+	}
+	if !app.AudioFallback || app.AudioErr == nil {
+		t.Fatalf("音频设备失败应回退 Fake: fallback=%v err=%v", app.AudioFallback, app.AudioErr)
+	}
+	if !lg.has("无音频设备") {
+		t.Fatalf("缺少静默播放提示，日志: %v", lg.lines)
+	}
+	if !lg.has("启动:") {
+		t.Fatalf("缺少启动日志，日志: %v", lg.lines)
+	}
+}
+
+func TestAssembleCorruptSessionFallsBackToLoggedOut(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.SessionFile, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lg := &testLogger{}
+	app := assemble(paths, config.DefaultSettings(), testDeps(lg))
+	defer app.Close()
+
+	if app.Authenticated {
+		t.Fatal("损坏会话不应标记为已登录")
+	}
+	if app.Account == nil || app.Account.SessionError() == nil {
+		t.Fatal("应保留可用 Account 并暴露会话错误")
+	}
+	if !lg.has("会话文件损坏") {
+		t.Fatalf("缺少损坏会话说明，日志: %v", lg.lines)
+	}
+	// 不覆盖旧文件：损坏内容必须原样保留。
+	data, err := os.ReadFile(paths.SessionFile)
+	if err != nil || string(data) != "{not json" {
+		t.Fatalf("损坏会话文件被改动: %q err=%v", data, err)
+	}
+}
+
+type stubSink struct {
+	closed int
+}
+
+func (s *stubSink) Format() audio.Format        { return audio.DefaultFormat() }
+func (s *stubSink) WriteFrames([]float32) error { return nil }
+func (s *stubSink) SetVolume(float64)           {}
+func (s *stubSink) Flush() error                { return nil }
+func (s *stubSink) Close() error                { s.closed++; return nil }
+
+func TestAssembleEngineFailureClosesSinkAndFallsBack(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	sink := &stubSink{}
+	deps := testDeps(&testLogger{})
+	deps.OpenSink = func(audio.Format) (audio.Sink, error) { return sink, nil }
+	deps.NewEngine = func(audio.Sink, ...player.Option) (player.Playback, error) {
+		return nil, fmt.Errorf("engine init failed")
+	}
+	app := assemble(paths, config.DefaultSettings(), deps)
+	defer app.Close()
+
+	if !app.AudioFallback {
+		t.Fatal("引擎失败应回退 Fake")
+	}
+	if sink.closed != 1 {
+		t.Fatalf("引擎失败后应关闭 Sink，实际 %d 次", sink.closed)
+	}
+}
+
+func TestAssembleValidSessionIsAuthenticated(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	sess := config.Session{Token: "token-abc", UserID: "42", Nickname: "测试"}
+	if err := config.SaveSession(paths.SessionFile, sess); err != nil {
+		t.Fatal(err)
+	}
+	lg := &testLogger{}
+	app := assemble(paths, config.DefaultSettings(), testDeps(lg))
+	defer app.Close()
+
+	if !app.Authenticated {
+		t.Fatal("有效会话应标记为已登录")
+	}
+	if got, ok := app.Account.Session(); !ok || got.UserID != "42" {
+		t.Fatalf("会话未恢复: %+v ok=%v", got, ok)
+	}
+	if lg.has("会话文件损坏") {
+		t.Fatal("有效会话不应报损坏")
+	}
+}
+
+func TestCloseIsIdempotentAndOrdered(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	var steps []string
+	lg := &testLogger{}
+	store := newSettingsStore(paths.SettingsFile, config.DefaultSettings())
+	flushCount := 0
+	store.saveFn = func(v config.Settings) error {
+		flushCount++
+		return nil
+	}
+	pb := &stubPlayback{}
+	app := &app{
+		Paths:    paths,
+		Playback: pb,
+		Store:    store,
+		Logger:   lg,
+		trace:    func(step string) { steps = append(steps, step) },
+	}
+
+	app.Close()
+	app.Close()
+
+	want := []string{"cancel-refresh", "close-playback", "flush-settings", "close-logger"}
+	if fmt.Sprint(steps) != fmt.Sprint(want) {
+		t.Fatalf("清理顺序 = %v, want %v", steps, want)
+	}
+	if pb.closes != 1 {
+		t.Fatalf("Playback.Close 调用 %d 次，应幂等 1 次", pb.closes)
+	}
+	if flushCount != 1 {
+		t.Fatalf("设置 flush 调用 %d 次，应幂等 1 次", flushCount)
+	}
+	if lg.close != 1 {
+		t.Fatalf("Logger.Close 调用 %d 次，应幂等 1 次", lg.close)
+	}
+}
+
+func TestSettingsStoreFlushKeepsLatestValue(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	store := newSettingsStore(paths.SettingsFile, config.DefaultSettings())
+	updated := config.DefaultSettings()
+	updated.Quality = "flac"
+	updated.Shuffle = true
+	if err := store.Save(updated); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := config.LoadSettings(paths.SettingsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Quality != "flac" || !got.Shuffle {
+		t.Fatalf("flush 后设置 = %+v，未保留最新保存值", got)
+	}
+}
+
+type stubPlayback struct {
+	closes  int
+	onClose func()
+}
+
+func (p *stubPlayback) Load(context.Context, kugou.AudioSource) error { return nil }
+func (p *stubPlayback) Play() error                                   { return nil }
+func (p *stubPlayback) Pause() error                                  { return nil }
+func (p *stubPlayback) Seek(time.Duration) error                      { return nil }
+func (p *stubPlayback) SetVolume(float64)                             {}
+func (p *stubPlayback) Position() time.Duration                       { return 0 }
+func (p *stubPlayback) State() player.PlayerState                     { return player.PlayerState{} }
+func (p *stubPlayback) Spectrum() []float32                           { return nil }
+func (p *stubPlayback) Close() error {
+	p.closes++
+	if p.onClose != nil {
+		p.onClose()
+	}
+	return nil
+}
