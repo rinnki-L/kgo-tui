@@ -35,14 +35,19 @@ type searchKind int
 const (
 	searchKindSongs searchKind = iota
 	searchKindPlaylists
+	searchKindAlbums
+	searchKindArtists
 )
 
-// searchState 是搜索页两类结果的数据与加载态。
+// searchState 是搜索页四类结果的数据与加载态。歌曲/歌单沿用 v1 两类的
+// 第一页行为；专辑/歌手支持滚动到底分页，分页只追加不重排。
 type searchState struct {
 	kind searchKind
 
 	songs     []kugou.Song
 	playlists []kugou.Playlist
+	albums    []kugou.AlbumHit
+	artists   []kugou.ArtistHit
 
 	// songsTotal 是上游命中的歌曲总数；0 表示上游未返回可用总数。
 	songsTotal int
@@ -51,7 +56,15 @@ type searchState struct {
 	songsDone, playlistsDone       bool
 	songsErr, playlistsErr         error
 
-	// kindPinned 表示用户手动按过 v，此后不再自动切到歌单视图。
+	albumsSupported, artistsSupported     bool
+	albumsLoading, artistsLoading         bool
+	albumsDone, artistsDone               bool
+	albumsErr, artistsErr                 error
+	albumsPage, artistsPage               int
+	albumsMore, artistsMore               bool
+	albumsLoadingMore, artistsLoadingMore bool
+
+	// kindPinned 表示用户手动按过 v，此后不再自动切到其他结果类型。
 	kindPinned bool
 }
 
@@ -148,10 +161,21 @@ func (m Model) listCount() int {
 	case PageDaily:
 		return len(m.daily.songs)
 	case PageSearch:
-		if m.search.kind == searchKindSongs {
+		switch m.search.kind {
+		case searchKindSongs:
 			return len(m.search.songs)
+		case searchKindPlaylists:
+			return len(m.search.playlists)
+		case searchKindAlbums:
+			return len(m.search.albums)
+		case searchKindArtists:
+			return len(m.search.artists)
 		}
-		return len(m.search.playlists)
+		return 0
+	case PageAccount:
+		if m.historyOpen {
+			return len(m.history.songs)
+		}
 	case PagePlaylists:
 		if m.detail {
 			return len(m.detailState.songs)
@@ -178,6 +202,10 @@ func (m Model) currentSongs() []kugou.Song {
 	case PageSearch:
 		if m.search.kind == searchKindSongs {
 			return m.search.songs
+		}
+	case PageAccount:
+		if m.historyOpen {
+			return m.history.songs
 		}
 	case PagePlaylists:
 		if m.detail {
@@ -318,6 +346,8 @@ func (m *Model) submitSearch() tea.Cmd {
 		return nil
 	}
 	m.searchQuery = q
+	// 新查询丢弃旧的二级页返回栈，避免 Esc 弹回搜索页自身。
+	m.backDepth = 0
 
 	m.searchGen++
 	gen := m.searchGen
@@ -338,11 +368,10 @@ func (m *Model) submitSearch() tea.Cmd {
 	}
 
 	m.status = "正在搜索「" + q + "」…"
-	api := m.api
-	return tea.Batch(
-		searchSongsCmd(api, q, gen),
-		searchPlaylistsCmd(api, q, gen),
-	)
+	if cmd := m.startComplexOrCategorySearch(q, gen); cmd != nil {
+		return cmd
+	}
+	return m.startCategorySearch(q, gen)
 }
 
 // rerunSearch 由 r 触发：重新执行上次查询，不切换页面。
@@ -379,13 +408,31 @@ func (m *Model) onSearchPlaylistsMsg(msg searchPlaylistsMsg) {
 }
 
 func (m *Model) afterSearchResult() {
-	// 只有歌单结果时自动切到歌单视图；用户按过 v 后尊重用户选择。
-	if !m.search.kindPinned &&
-		m.search.songsDone && m.search.playlistsDone &&
-		len(m.search.songs) == 0 && len(m.search.playlists) > 0 &&
-		m.search.songsErr == nil {
-		m.search.kind = searchKindPlaylists
-		m.setContentState(contentState{})
+	allDone := m.search.songsDone && m.search.playlistsDone &&
+		(!m.search.albumsSupported || m.search.albumsDone) &&
+		(!m.search.artistsSupported || m.search.artistsDone)
+	// 只有一类结果时自动切到该类型；用户按过 v 后尊重用户选择。
+	if !m.search.kindPinned && allDone && m.search.songsErr == nil {
+		var only searchKind = -1
+		count := 0
+		nonEmpty := func(kind searchKind, n int) {
+			if n > 0 {
+				count++
+				only = kind
+			}
+		}
+		nonEmpty(searchKindSongs, len(m.search.songs))
+		nonEmpty(searchKindPlaylists, len(m.search.playlists))
+		if m.search.albumsSupported {
+			nonEmpty(searchKindAlbums, len(m.search.albums))
+		}
+		if m.search.artistsSupported {
+			nonEmpty(searchKindArtists, len(m.search.artists))
+		}
+		if count == 1 && only != m.search.kind {
+			m.search.kind = only
+			m.setContentState(contentState{})
+		}
 	}
 	m.clampContent(m.contentInnerHeight())
 	if m.page == PageSearch {
@@ -395,20 +442,66 @@ func (m *Model) afterSearchResult() {
 
 func (m *Model) searchStatus() string {
 	s := &m.search
+	if s.kind == searchKindAlbums || s.kind == searchKindArtists {
+		return m.searchEnhancedStatus(s.kind)
+	}
 	switch {
-	case s.songsLoading || s.playlistsLoading:
+	case s.songsLoading || s.playlistsLoading || s.albumsLoading || s.artistsLoading:
 		return "正在搜索「" + m.searchQuery + "」…"
-	case s.songsErr != nil && s.playlistsErr != nil:
+	case s.songsErr != nil && s.playlistsErr != nil &&
+		(!s.albumsSupported || s.albumsErr != nil) &&
+		(!s.artistsSupported || s.artistsErr != nil):
 		return "搜索失败：" + errReason(s.songsErr) + " · 按 r 重试"
 	case s.songsErr != nil:
 		return fmt.Sprintf("歌曲搜索失败 · 歌单 %s · 按 r 重试", m.searchPlaylistCountLabel())
 	case s.playlistsErr != nil:
 		return fmt.Sprintf("找到歌曲 %s · 歌单搜索失败 · 按 r 重试", m.searchSongCountLabel())
-	case len(s.songs) == 0 && len(s.playlists) == 0:
+	case len(s.songs) == 0 && len(s.playlists) == 0 &&
+		(!s.albumsSupported || len(s.albums) == 0) &&
+		(!s.artistsSupported || len(s.artists) == 0):
 		return "没有找到「" + m.searchQuery + "」· 按 / 重新搜索"
 	default:
-		return fmt.Sprintf("找到歌曲 %s · 歌单 %s（按 v 切换）",
-			m.searchSongCountLabel(), m.searchPlaylistCountLabel())
+		base := fmt.Sprintf("找到歌曲 %s · 歌单 %s", m.searchSongCountLabel(), m.searchPlaylistCountLabel())
+		if s.albumsSupported {
+			base += " · 专辑 " + m.searchAlbumCountLabel()
+		}
+		if s.artistsSupported {
+			base += " · 歌手 " + m.searchArtistCountLabel()
+		}
+		switch {
+		case s.albumsSupported || s.artistsSupported:
+			return base + "（v 切换类型）"
+		default:
+			return base + "（按 v 切换）"
+		}
+	}
+}
+
+// searchEnhancedStatus 生成专辑/歌手结果类型的状态文案。三类只在对应
+// 窄接口可用时出现；失败不掩盖其他类型已取得的结果。
+func (m *Model) searchEnhancedStatus(kind searchKind) string {
+	s := &m.search
+	if kind == searchKindAlbums {
+		switch {
+		case s.albumsLoading:
+			return "正在搜索专辑「" + m.searchQuery + "」…"
+		case s.albumsErr != nil && len(s.albums) == 0:
+			return "搜索专辑失败：" + errReason(s.albumsErr) + " · 按 r 重试"
+		case len(s.albums) == 0:
+			return "没有找到匹配的专辑「" + m.searchQuery + "」· v 切换类型 · / 重新搜索"
+		default:
+			return "找到专辑 " + m.searchAlbumCountLabel() + " · Enter 打开 · v 切换类型"
+		}
+	}
+	switch {
+	case s.artistsLoading:
+		return "正在搜索歌手「" + m.searchQuery + "」…"
+	case s.artistsErr != nil && len(s.artists) == 0:
+		return "搜索歌手失败：" + errReason(s.artistsErr) + " · 按 r 重试"
+	case len(s.artists) == 0:
+		return "没有找到匹配的歌手「" + m.searchQuery + "」· v 切换类型 · / 重新搜索"
+	default:
+		return "找到歌手 " + m.searchArtistCountLabel() + " · Enter 打开 · v 切换类型"
 	}
 }
 
@@ -425,17 +518,47 @@ func (m Model) searchPlaylistCountLabel() string {
 	return fmt.Sprintf("本页 %d 个", len(m.search.playlists))
 }
 
-// toggleSearchKind 在歌曲/歌单结果间切换，并重置该视图的选中位置。
+func (m Model) searchAlbumCountLabel() string {
+	if m.search.albumsPage > 1 {
+		return fmt.Sprintf("已加载 %d 张", len(m.search.albums))
+	}
+	return fmt.Sprintf("本页 %d 张", len(m.search.albums))
+}
+
+func (m Model) searchArtistCountLabel() string {
+	if m.search.artistsPage > 1 {
+		return fmt.Sprintf("已加载 %d 位", len(m.search.artists))
+	}
+	return fmt.Sprintf("本页 %d 位", len(m.search.artists))
+}
+
+// toggleSearchKind 在歌曲/歌单/专辑/歌手间循环，并重置该视图的选中位置。
+// 未接入专辑/歌手窄接口的数据源只循环歌曲/歌单，保持 v1 行为。
 func (m *Model) toggleSearchKind() {
+	m.cycleSearchKind(1)
+}
+
+// cycleSearchKind 按 delta 前进/后退结果类型；] 与 v 前进，[ 后退。
+func (m *Model) cycleSearchKind(delta int) {
 	if m.searchQuery == "" {
 		m.status = "请按 / 输入搜索关键词"
 		return
 	}
-	if m.search.kind == searchKindSongs {
-		m.search.kind = searchKindPlaylists
-	} else {
-		m.search.kind = searchKindSongs
+	kinds := []searchKind{searchKindSongs, searchKindPlaylists}
+	if m.search.albumsSupported {
+		kinds = append(kinds, searchKindAlbums)
 	}
+	if m.search.artistsSupported {
+		kinds = append(kinds, searchKindArtists)
+	}
+	next := searchKindSongs
+	for i, kind := range kinds {
+		if kind == m.search.kind {
+			next = kinds[(i+delta+len(kinds))%len(kinds)]
+			break
+		}
+	}
+	m.search.kind = next
 	m.search.kindPinned = true
 	m.setContentState(contentState{})
 	m.clampContent(m.contentInnerHeight())
@@ -545,6 +668,10 @@ func (m *Model) playSelected() tea.Cmd {
 	m.queueSource = m.page.Title()
 	m.queueSourcePage = m.page
 	m.queueSourceID = ""
+	if m.page == PageAccount && m.historyOpen {
+		m.queueSource = "播放历史"
+		m.queueSourcePage = PageAccount
+	}
 	if m.page == PagePlaylists && m.detail {
 		m.queueSource = "歌单 · " + m.detailState.playlist.Name
 		m.queueSourceID = m.detailState.playlist.ID
@@ -638,8 +765,9 @@ func (m *Model) onPlayResult(msg playResultMsg) tea.Cmd {
 	return m.afterTrackStarted(msg.song)
 }
 
-// afterTrackStarted 在曲目真正起播后对齐歌词/封面并维持 tick。
+// afterTrackStarted 在曲目真正起播后记录本地历史、对齐歌词/封面并维持 tick。
 func (m *Model) afterTrackStarted(song kugou.Song) tea.Cmd {
+	m.recordHistory(song)
 	cmds := make([]tea.Cmd, 0, 3)
 	if cmd := m.ensureTick(); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -846,6 +974,10 @@ func (m *Model) jumpQueueSource() tea.Cmd {
 	m.focus = FocusContent
 	m.setPageStatus()
 	m.status = "回到队列来源：" + m.queueSource
+	if src == PageAccount && m.queueSource == "播放历史" {
+		m.openHistory()
+		return nil
+	}
 	if src == PagePlaylists && m.queueSourceID != "" {
 		for _, pl := range m.playlists {
 			if pl.ID == m.queueSourceID {

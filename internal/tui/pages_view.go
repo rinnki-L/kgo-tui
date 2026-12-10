@@ -31,6 +31,12 @@ func (m Model) pageTableLines(innerW, innerH int) []string {
 		return m.minePlaylistLines(innerW, innerH)
 	case m.page == PageSearch && m.search.kind == searchKindPlaylists:
 		return m.playlistTableLines(innerW, innerH)
+	case m.page == PageSearch && m.search.kind == searchKindAlbums:
+		return m.albumSearchTableLines(innerW, innerH)
+	case m.page == PageSearch && m.search.kind == searchKindArtists:
+		return m.artistSearchTableLines(innerW, innerH)
+	case m.page == PageAccount && m.historyOpen:
+		return m.songTableLines(innerW, innerH, m.currentSongs())
 	case m.page == PageDaily || m.page == PageSearch:
 		return m.songTableLines(innerW, innerH, m.currentSongs())
 	case m.page == PageQueue:
@@ -385,6 +391,7 @@ func (m Model) accountScene(innerW, innerH int) accountScene {
 		m.styles.Text.Render("F5 扫码登录"),
 		m.styles.Muted.Render("F6 短信登录（phase 2，暂未开放）"),
 		"",
+		m.styles.Muted.Render("h 播放历史（本地记录，登录后可回放）"),
 		m.styles.Faint.Render("1–8 切页 · ? 查看键位"),
 	}}
 }
@@ -455,7 +462,7 @@ func (m Model) accountProfileScene(innerW, innerH int) accountScene {
 	divider := strings.Repeat("─", clampInt(innerW-14, 10, 32))
 	actions := []string{
 		"F5  切换账号 / 重新扫码",
-		"r   刷新资料与头像",
+		"r   刷新资料 · h 播放历史",
 		"F9/L 退出登录",
 	}
 	actionW := 0
@@ -636,12 +643,120 @@ func (m Model) dailyStateLines() []string {
 	}
 }
 
+// albumSearchTableLines 渲染专辑搜索结果：选中 = 背景 + ▸，Enter 进入专辑页。
+func (m Model) albumSearchTableLines(innerW, innerH int) []string {
+	compact := m.layout.Compact()
+	st := m.contentState()
+	items := m.search.albums
+	lines := make([]string, 0, innerH)
+	avail := innerH
+	nameW, artistW := songCols(innerW)
+	if !compact && avail > 0 {
+		header := "   " + " # " + fit("专辑", nameW) + " " + fit("歌手", artistW) + " 曲目"
+		lines = append(lines, m.styles.Muted.Render(fit(header, innerW)))
+		avail--
+	}
+	rowH := 1
+	if compact {
+		rowH = 2
+	}
+	vis := avail / rowH
+	for i := 0; i < vis; i++ {
+		idx := st.scroll + i
+		if idx >= len(items) {
+			break
+		}
+		album := items[idx]
+		selected := idx == st.sel
+		marker := "   "
+		if selected {
+			marker = "▸  "
+		}
+		num := fmt.Sprintf("%2d ", idx+1)
+		artists := fit(strings.Join(album.Artists, " / "), artistW)
+		if compact {
+			lead := marker + num
+			line1 := fit(lead+fit(album.Name, max(1, innerW-lipglossWidth(lead))), innerW)
+			sub := fit(strings.Join(album.Artists, " / ")+" · "+fmt.Sprintf("%d 首", album.SongCount), max(1, innerW-lipglossWidth(lead)))
+			line2 := fit(strings.Repeat(" ", lipglossWidth(lead))+sub, innerW)
+			if selected {
+				lines = append(lines, m.styles.Selection.Render(line1), m.styles.Selection.Render(line2))
+			} else {
+				lines = append(lines, m.styles.Text.Render(line1), m.styles.Muted.Render(line2))
+			}
+			continue
+		}
+		count := fmt.Sprintf("%3d首", album.SongCount)
+		plain := fit(marker+num+fit(album.Name, nameW)+" "+artists+" "+count, innerW)
+		if selected {
+			lines = append(lines, m.styles.Selection.Render(plain))
+		} else {
+			lines = append(lines, m.styles.Text.Render(marker+num+fit(album.Name, nameW))+
+				m.styles.Muted.Render(" "+artists+" "+count))
+		}
+	}
+	return lines
+}
+
+// artistSearchTableLines 渲染歌手搜索结果：Enter 进入歌手页，Tab 再切单曲/专辑。
+func (m Model) artistSearchTableLines(innerW, innerH int) []string {
+	compact := m.layout.Compact()
+	st := m.contentState()
+	items := m.search.artists
+	lines := make([]string, 0, innerH)
+	avail := innerH
+	nameW, fansW := songCols(innerW)
+	if !compact && avail > 0 {
+		header := "   " + " # " + fit("歌手", nameW) + " " + fit("粉丝", fansW)
+		lines = append(lines, m.styles.Muted.Render(fit(header, innerW)))
+		avail--
+	}
+	rowH := 1
+	if compact {
+		rowH = 2
+	}
+	vis := avail / rowH
+	for i := 0; i < vis; i++ {
+		idx := st.scroll + i
+		if idx >= len(items) {
+			break
+		}
+		artist := items[idx]
+		selected := idx == st.sel
+		marker := "   "
+		if selected {
+			marker = "▸  "
+		}
+		num := fmt.Sprintf("%2d ", idx+1)
+		fans := fmt.Sprintf("%d", artist.FansCount)
+		if compact {
+			lead := marker + num
+			line1 := fit(lead+fit(artist.Name, max(1, innerW-lipglossWidth(lead))), innerW)
+			line2 := fit(strings.Repeat(" ", lipglossWidth(lead))+fit("粉丝 "+fans, max(1, innerW-lipglossWidth(lead))), innerW)
+			if selected {
+				lines = append(lines, m.styles.Selection.Render(line1), m.styles.Selection.Render(line2))
+			} else {
+				lines = append(lines, m.styles.Text.Render(line1), m.styles.Muted.Render(line2))
+			}
+			continue
+		}
+		plain := fit(marker+num+fit(artist.Name, nameW)+" "+fit(fans, fansW), innerW)
+		if selected {
+			lines = append(lines, m.styles.Selection.Render(plain))
+		} else {
+			lines = append(lines, m.styles.Text.Render(marker+num+fit(artist.Name, nameW))+
+				m.styles.Muted.Render(" "+fit(fans, fansW)))
+		}
+	}
+	return lines
+}
+
 // searchStateLines 覆盖未搜索 / 未接入 / 搜索中 / 无结果 / 失败。
 func (m Model) searchStateLines() []string {
 	if m.searchQuery == "" {
 		return []string{
 			"搜索页",
-			"按 / 打开搜索窗 · v 切换歌曲/歌单",
+			"按 / 打开搜索窗 · v 切换结果类型",
 			"输入关键词后按 Enter 提交",
 		}
 	}
@@ -653,14 +768,19 @@ func (m Model) searchStateLines() []string {
 		}
 	}
 	s := m.search
+	if s.kind == searchKindAlbums || s.kind == searchKindArtists {
+		return s.enhancedStateLines(s.kind, m.searchQuery)
+	}
 	switch {
-	case s.songsLoading || s.playlistsLoading:
+	case s.songsLoading || s.playlistsLoading || s.albumsLoading || s.artistsLoading:
 		return []string{
 			"正在搜索「" + m.searchQuery + "」…",
-			"歌曲与歌单同时检索",
+			"歌曲、歌单与专辑/歌手同时检索",
 			"? 帮助 · 1–8 切页",
 		}
-	case s.songsErr != nil && s.playlistsErr != nil:
+	case s.songsErr != nil && s.playlistsErr != nil &&
+		(!s.albumsSupported || s.albumsErr != nil) &&
+		(!s.artistsSupported || s.artistsErr != nil):
 		return []string{
 			"搜索失败：" + errReason(s.songsErr),
 			"按 r 重试 · / 重新搜索",
@@ -698,10 +818,22 @@ func (m Model) searchStateLines() []string {
 			"按 v 查看歌单 · / 重新搜索",
 			"1–8 切页 · ? 帮助",
 		}
+	case s.kind == searchKindSongs && s.hasOtherResults(searchKindSongs):
+		return []string{
+			"歌曲没有结果",
+			"按 v 切到其他类型 · / 重新搜索",
+			"1–8 切页 · ? 帮助",
+		}
 	case s.kind == searchKindPlaylists && len(s.songs) > 0:
 		return []string{
 			"歌单没有结果",
 			"按 v 切回歌曲 · / 重新搜索",
+			"1–8 切页 · ? 帮助",
+		}
+	case s.kind == searchKindPlaylists && s.hasOtherResults(searchKindPlaylists):
+		return []string{
+			"歌单没有结果",
+			"按 v 切到其他类型 · / 重新搜索",
 			"1–8 切页 · ? 帮助",
 		}
 	default:
@@ -711,6 +843,71 @@ func (m Model) searchStateLines() []string {
 			"1–8 切页 · ? 帮助",
 		}
 	}
+}
+
+// hasOtherResults 报告除 kind 外是否还有其他类型的结果，用于空态引导。
+func (s searchState) hasOtherResults(kind searchKind) bool {
+	if kind != searchKindSongs && len(s.songs) > 0 {
+		return true
+	}
+	if kind != searchKindPlaylists && len(s.playlists) > 0 {
+		return true
+	}
+	if s.albumsSupported && kind != searchKindAlbums && len(s.albums) > 0 {
+		return true
+	}
+	if s.artistsSupported && kind != searchKindArtists && len(s.artists) > 0 {
+		return true
+	}
+	return false
+}
+
+// enhancedStateLines 是专辑/歌手结果类型的加载/空/失败状态页。
+func (s searchState) enhancedStateLines(kind searchKind, query string) []string {
+	if kind == searchKindAlbums {
+		switch {
+		case s.albumsLoading:
+			return []string{
+				"正在搜索专辑「" + query + "」…",
+				"与歌曲、歌单并行检索",
+				"v 切换类型 · ? 帮助",
+			}
+		case s.albumsErr != nil && len(s.albums) == 0:
+			return []string{
+				"搜索专辑失败：" + errReason(s.albumsErr),
+				"按 r 重试 · v 切换类型",
+				"1–8 切页 · ? 帮助",
+			}
+		case len(s.albums) == 0:
+			return []string{
+				"没有找到匹配的专辑「" + query + "」",
+				"按 v 切换歌曲/歌单/歌手 · / 重新搜索",
+				"1–8 切页 · ? 帮助",
+			}
+		}
+		return nil
+	}
+	switch {
+	case s.artistsLoading:
+		return []string{
+			"正在搜索歌手「" + query + "」…",
+			"与歌曲、歌单并行检索",
+			"v 切换类型 · ? 帮助",
+		}
+	case s.artistsErr != nil && len(s.artists) == 0:
+		return []string{
+			"搜索歌手失败：" + errReason(s.artistsErr),
+			"按 r 重试 · v 切换类型",
+			"1–8 切页 · ? 帮助",
+		}
+	case len(s.artists) == 0:
+		return []string{
+			"没有找到匹配的歌手「" + query + "」",
+			"按 v 切换歌曲/歌单/专辑 · / 重新搜索",
+			"1–8 切页 · ? 帮助",
+		}
+	}
+	return nil
 }
 
 // fit 把文本截断并补空格到指定显示宽度。

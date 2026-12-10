@@ -56,6 +56,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.onSearchPlaylistsMsg(msg)
 		return m, nil
 
+	case searchAlbumsMsg:
+		m.onSearchAlbumsMsg(msg)
+		return m, nil
+
+	case searchArtistsMsg:
+		m.onSearchArtistsMsg(msg)
+		return m, nil
+
+	case searchSuggestDebounceMsg:
+		return m, m.onSearchSuggestDebounce(msg)
+
+	case searchSuggestMsg:
+		m.onSearchSuggestMsg(msg)
+		return m, nil
+
+	case hotSearchMsg:
+		m.onHotSearchMsg(msg)
+		return m, nil
+
+	case complexSearchMsg:
+		return m, m.onComplexSearchMsg(msg)
+
 	case playResultMsg:
 		return m, m.onPlayResult(msg)
 
@@ -222,6 +244,17 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	// 账号页内的本地播放历史：独立内容页，Esc/h 回到资料页。
+	if m.page == PageAccount && m.historyOpen {
+		if cmd, handled := m.handleHistoryKey(k); handled {
+			return m, cmd
+		}
+	}
+	if m.page == PageAccount && !m.historyOpen && k == "h" && !m.qr.active && m.focus == FocusContent {
+		m.openHistory()
+		return m, nil
+	}
+
 	// 3) 返回栈：Esc / Backspace / q 调用同一套返回逻辑。
 	if (k == "esc" || k == "backspace" || k == "q") && m.backDepth > 0 {
 		m.popBack()
@@ -240,8 +273,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "/":
 		m.pushModal(newSearchModal())
-		m.status = "搜索窗壳：Enter 提交 · Esc 关闭 · Tab 切换按钮"
-		return m, nil
+		m.status = "搜索窗壳：Enter 提交 · Esc 关闭 · Tab 切换 · ↑/↓ 选热搜/建议"
+		return m, m.startHotSearches()
 
 	case "esc":
 		if m.focus == FocusNavigation && m.layout.NavVisible {
@@ -323,8 +356,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.pageEntryCmd()
 		}
 		switch m.page {
-		case PageDaily, PageSearch:
+		case PageDaily:
 			return m, m.playSelected()
+		case PageSearch:
+			return m, m.activateSearchSelected()
 		case PagePlaylists:
 			if m.detail {
 				return m, m.playSelected()
@@ -450,7 +485,21 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.toggleSearchKind()
 			return m, nil
 		}
-		m.status = "v 仅在搜索页切换歌曲/歌单"
+		m.status = "v 仅在搜索页切换结果类型"
+		return m, nil
+	case "[":
+		if m.page == PageSearch {
+			m.cycleSearchKind(-1)
+			return m, nil
+		}
+		m.status = "[ 仅在搜索页反向切换结果类型"
+		return m, nil
+	case "]":
+		if m.page == PageSearch {
+			m.cycleSearchKind(1)
+			return m, nil
+		}
+		m.status = "] 仅在搜索页切换结果类型"
 		return m, nil
 	case "n", "b":
 		if k == "n" {
@@ -646,6 +695,24 @@ func (m Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.status = "已取消删除"
 		}
 
+	case ModalClearHistory:
+		switch k {
+		case "y", "Y":
+			m.confirmClearHistory()
+		case "n", "N", "esc", "q":
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消清空播放历史"
+		case "tab", "left", "right", "shift+tab":
+			top.Focus ^= 1
+		case "enter":
+			if top.Focus == 1 {
+				m.confirmClearHistory()
+			} else {
+				m.modals = m.modals[:len(m.modals)-1]
+				m.status = "已取消清空播放历史"
+			}
+		}
+
 	case ModalPlaylistPick:
 		targets := m.pickerTargets()
 		switch k {
@@ -678,6 +745,13 @@ func (m *Model) handleSearchKey(top *Modal, msg tea.KeyPressMsg) tea.Cmd {
 	k := msg.String()
 	switch k {
 	case "esc":
+		// Esc 分层：先收掉建议列表，再关闭搜索窗。
+		if len(top.Hints) > 0 {
+			top.Hints = nil
+			top.HintSel = -1
+			top.HintGen++
+			return nil
+		}
 		m.modals = m.modals[:len(m.modals)-1]
 		return nil
 	case "tab":
@@ -685,6 +759,12 @@ func (m *Model) handleSearchKey(top *Modal, msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "shift+tab":
 		top.Focus = (top.Focus + 2) % 3
+		return nil
+	case "up":
+		m.moveSearchCandidate(top, -1)
+		return nil
+	case "down":
+		m.moveSearchCandidate(top, 1)
 		return nil
 	case "left":
 		if top.Focus == 0 && top.Cursor > 0 {
@@ -710,15 +790,20 @@ func (m *Model) handleSearchKey(top *Modal, msg tea.KeyPressMsg) tea.Cmd {
 				top.Text = string(runes)
 				top.Cursor--
 			}
+			return m.scheduleSearchSuggest(top)
 		}
 		return nil
 	case "ctrl+u":
 		top.Text, top.Cursor = "", 0
-		return nil
+		return m.scheduleSearchSuggest(top)
 	case "enter":
 		if top.Focus == 2 {
 			m.modals = m.modals[:len(m.modals)-1]
 			return nil
+		}
+		if keyword, ok := m.selectedSearchCandidate(top); ok {
+			top.Text = keyword
+			top.Cursor = len([]rune(keyword))
 		}
 		return m.submitSearchModal()
 	}
@@ -739,7 +824,61 @@ func (m *Model) handleSearchKey(top *Modal, msg tea.KeyPressMsg) tea.Cmd {
 	next = append(next, runes[top.Cursor:]...)
 	top.Text = string(next)
 	top.Cursor += len(ins)
-	return nil
+	return m.scheduleSearchSuggest(top)
+}
+
+// searchCandidates 返回当前弹窗可选的词：空输入用热搜，非空用输入建议。
+func (m Model) searchCandidates(top *Modal) []string {
+	if strings.TrimSpace(top.Text) == "" {
+		return m.hotWords()
+	}
+	return top.Hints
+}
+
+func (m *Model) moveSearchCandidate(top *Modal, delta int) {
+	if top.Focus != 0 {
+		return
+	}
+	candidates := m.searchCandidates(top)
+	if len(candidates) == 0 {
+		return
+	}
+	var sel *int
+	if strings.TrimSpace(top.Text) == "" {
+		sel = &top.HotSel
+	} else {
+		sel = &top.HintSel
+	}
+	next := *sel + delta
+	if *sel < 0 {
+		if delta < 0 {
+			next = len(candidates) - 1
+		} else {
+			next = 0
+		}
+	}
+	if next < 0 {
+		next = len(candidates) - 1
+	}
+	if next >= len(candidates) {
+		next = 0
+	}
+	*sel = next
+}
+
+func (m Model) selectedSearchCandidate(top *Modal) (string, bool) {
+	candidates := m.searchCandidates(top)
+	if len(candidates) == 0 {
+		return "", false
+	}
+	sel := top.HintSel
+	if strings.TrimSpace(top.Text) == "" {
+		sel = top.HotSel
+	}
+	if sel < 0 || sel >= len(candidates) {
+		return "", false
+	}
+	return candidates[sel], true
 }
 
 func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
@@ -787,6 +926,10 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.button {
 	case tea.MouseRight:
+		if m.page == PageAccount && m.historyOpen {
+			m.closeHistory()
+			return m, nil
+		}
 		if m.popBack() {
 			m.status = "已返回" + m.page.Title()
 			return m, nil
@@ -835,11 +978,7 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 				case PageDaily:
 					return m, m.playSelected()
 				case PageSearch:
-					if m.search.kind == searchKindSongs {
-						return m, m.playSelected()
-					}
-					m.status = "歌单结果暂不支持直接打开 · 按 5 进入我的歌单"
-					return m, nil
+					return m, m.activateSearchSelected()
 				case PagePlaylists:
 					if m.detail {
 						return m, m.playSelected()
@@ -847,6 +986,10 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 					return m, m.openSelectedPlaylist()
 				case PageQueue:
 					return m, m.playQueueSelected()
+				case PageAccount:
+					if m.historyOpen {
+						return m, m.playSelected()
+					}
 				case PageExplore:
 					return m, m.exploreActivate()
 				}
@@ -1010,6 +1153,13 @@ func (m *Model) activateTopModal(button int) tea.Cmd {
 		}
 		m.modals = m.modals[:len(m.modals)-1]
 		m.status = "已取消删除"
+	case ModalClearHistory:
+		if button == 1 {
+			m.confirmClearHistory()
+		} else {
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消清空播放历史"
+		}
 	case ModalPlaylistPick:
 		if button == 1 {
 			m.modals = m.modals[:len(m.modals)-1]
@@ -1031,7 +1181,7 @@ func newHelpModal() Modal {
 }
 
 func newSearchModal() Modal {
-	return Modal{Kind: ModalSearch, Title: "搜索"}
+	return Modal{Kind: ModalSearch, Title: "搜索", HintSel: -1, HotSel: -1}
 }
 
 // newLoginModal 是未登录点播/收藏时的引导；取消后停在原页面并保留选中项。

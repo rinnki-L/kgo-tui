@@ -91,6 +91,7 @@ const (
 	ModalLogout
 	ModalDeleteSong
 	ModalPlaylistPick
+	ModalClearHistory
 )
 
 // Modal 是模态栈中的一项。搜索窗在壳层内维护输入缓冲与焦点。
@@ -104,6 +105,12 @@ type Modal struct {
 	Hash   string     // 歌单目标曲目 Hash，用于确认时定位
 	Picker int        // 歌单选择弹窗的当前项
 	Song   kugou.Song // 队列页加入歌单时的来源曲目（Index 不适用）
+
+	// 搜索窗增强：防抖代次、建议与热搜选中项；-1 表示未手动选中。
+	HintGen uint64
+	Hints   []string
+	HintSel int
+	HotSel  int
 }
 
 // contentState 是一页内容区的选中与滚动位置，切页/返回时按页保留。
@@ -181,6 +188,15 @@ func WithAPI(api kugou.MusicAPI) Option {
 		if api != nil {
 			m.daily.loading = true
 		}
+	}
+}
+
+// WithComplexSearch 启用综合搜索实验路径（返回分类不明确或失败时自动回退
+// 到分类搜索）。综合搜索端点尚未列入 docs 端点表，默认关闭，待实测确认后
+// 再在宿主装配层开启。
+func WithComplexSearch(enabled bool) Option {
+	return func(m *Model) {
+		m.complex = enabled
 	}
 }
 
@@ -306,6 +322,13 @@ type Model struct {
 
 	search    searchState
 	searchGen uint64
+
+	// 搜索弹窗增强：热搜缓存与建议由弹窗内的代次防抖控制。
+	hot         hotSearchState
+	hotGen      uint64
+	complex     bool
+	history     historyState
+	historyOpen bool
 
 	// 我的歌单列表与详情（分页）。
 	playlists        []kugou.Playlist
@@ -640,6 +663,9 @@ func (m *Model) switchPage(p Page) {
 	if m.sub != subNone || p == PageExplore {
 		m.resetSecondary()
 	}
+	// 离开账号页或重新进入账号页时收起本地播放历史；历史页不是导航页，
+	// 不参与切页栈。
+	m.historyOpen = false
 	m.page = p
 	m.navIdx = int(p) - 1
 	m.detail = false
@@ -665,7 +691,7 @@ func (m *Model) setPageStatus() {
 		return
 	case m.page == PageSearch:
 		if m.searchQuery == "" {
-			m.status = "搜索页 · 按 / 打开搜索窗 · v 切换歌曲/歌单"
+			m.status = "搜索页 · 按 / 打开搜索窗 · v 切换结果类型"
 		} else {
 			m.status = m.searchStatus()
 		}
@@ -699,15 +725,19 @@ func (m *Model) setPageStatus() {
 		m.settingsEnterStatus()
 		return
 	case m.page == PageAccount:
+		if m.historyOpen {
+			m.historyStatus()
+			return
+		}
 		switch {
 		case m.api == nil:
 			m.status = "数据服务未接入 · 无法登录 · 按 1–8 切页"
 		case m.auth == authLoggedIn:
-			m.status = "已登录：" + displayNickname(m.profile.user) + " · F9/L 退出登录 · r 刷新"
+			m.status = "已登录：" + displayNickname(m.profile.user) + " · h 播放历史 · F9/L 退出登录"
 		case m.qr.active:
 			m.status = scanStatusText(m.qr.status, m.qr.lastErr)
 		default:
-			m.status = "未登录 · F5 扫码登录 · r 刷新二维码"
+			m.status = "未登录 · F5 扫码登录 · h 播放历史（本地）"
 		}
 		return
 	case m.page == PageExplore:

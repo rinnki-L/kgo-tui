@@ -495,6 +495,7 @@ func (m *Model) applyLoggedOut(persisted bool, _ error) {
 	m.detail = false
 	m.detailState = playlistDetail{}
 	m.search = searchState{}
+	m.historyOpen = false
 	m.clearFM()
 	m.nowPlaying = ""
 	m.nowSong = kugou.Song{}

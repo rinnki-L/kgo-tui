@@ -247,6 +247,9 @@ func (m *Model) reloadDetail() tea.Cmd {
 // maybeLoadMore 在选中项到达底部且还有下一页时发请求；探索根栏目与二级页
 // 各自维护分页状态。
 func (m *Model) maybeLoadMore() tea.Cmd {
+	if m.page == PageSearch {
+		return m.maybeLoadSearchMore()
+	}
 	if m.page == PageExplore {
 		if m.sub == subNone {
 			if m.explore.section == explorePlaylists {

@@ -70,7 +70,7 @@ func (m Model) modalButtonHit(hits hitTable) hitTable {
 	if w <= 2 || h <= 2 {
 		return hits
 	}
-	row := y + 1 + modalButtonRow(mod)
+	row := y + 1 + m.modalButtonRow(mod)
 	if row < y || row >= y+h || row >= m.height {
 		return hits
 	}

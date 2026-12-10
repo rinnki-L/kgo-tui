@@ -125,6 +125,23 @@ func (m Model) renderContent(h int) string {
 			if n := len(m.search.playlists); n > 0 {
 				title += " · " + m.searchPlaylistCountLabel()
 			}
+		case searchKindAlbums:
+			title += " · 专辑"
+			if n := len(m.search.albums); n > 0 {
+				title += " · " + m.searchAlbumCountLabel()
+			}
+		case searchKindArtists:
+			title += " · 歌手"
+			if n := len(m.search.artists); n > 0 {
+				title += " · " + m.searchArtistCountLabel()
+			}
+		}
+	case PageAccount:
+		if m.historyOpen {
+			title = "账号与登录 · 播放历史"
+			if n := len(m.history.songs); n > 0 {
+				title += fmt.Sprintf(" · 最近 %d 首", n)
+			}
 		}
 	case PagePlaylists:
 		if m.detail {
@@ -195,6 +212,8 @@ func (m Model) contentLines(innerW, innerH int) []string {
 		return m.exploreLines(innerW, innerH)
 	case m.page == PagePlaylists && m.detail && !m.listPage():
 		return m.playlistDetailStateLines()
+	case m.page == PageAccount && m.historyOpen && !m.listPage():
+		return m.historyStateLines()
 	case m.listPage():
 		return m.pageTableLines(innerW, innerH)
 	case m.page == PageDaily:
@@ -466,6 +485,8 @@ func modalButtonLabels(mod Modal) ([2]string, bool) {
 		return [2]string{"取消", "退出登录"}, true
 	case ModalDeleteSong:
 		return [2]string{"取消", "删除"}, true
+	case ModalClearHistory:
+		return [2]string{"取消", "清空"}, true
 	case ModalPlaylistPick:
 		return [2]string{"加入", "取消"}, true
 	}
@@ -473,25 +494,55 @@ func modalButtonLabels(mod Modal) ([2]string, bool) {
 }
 
 // modalButtonRow 是按钮行在弹窗内部的行号（从顶边框下一行起）。
-func modalButtonRow(mod Modal) int {
+func (m Model) modalButtonRow(mod Modal) int {
+	if mod.Kind == ModalSearch {
+		return 3 + m.searchModalAuxCount(mod)
+	}
 	switch mod.Kind {
-	case ModalQuit, ModalLogin:
+	case ModalQuit, ModalLogin, ModalClearHistory:
 		return 2
-	case ModalSearch, ModalLogout, ModalDeleteSong, ModalPlaylistPick:
+	case ModalLogout, ModalDeleteSong, ModalPlaylistPick:
 		return 3
 	}
 	return 2
 }
 
 // modalLineCount 与 renderModalBox 的行数一致，供居中与按钮命中共享。
-func modalLineCount(mod Modal) int {
+func (m Model) modalLineCount(mod Modal) int {
+	if mod.Kind == ModalSearch {
+		return 5 + m.searchModalAuxCount(mod)
+	}
 	switch mod.Kind {
 	case ModalQuit:
 		return 3
 	case ModalLogin:
 		return 4
+	case ModalClearHistory:
+		return 3
 	}
 	return 5
+}
+
+// searchModalAuxCount 是搜索窗中热搜/建议占用的行数。高度不足时截断，
+// 保证弹窗不超出终端（基础 5 行 + 上下边框）。
+func (m Model) searchModalAuxCount(mod Modal) int {
+	maxAux := m.height - 7
+	if maxAux < 0 {
+		maxAux = 0
+	}
+	if strings.TrimSpace(mod.Text) == "" {
+		if m.hot.loading {
+			return min(1, maxAux)
+		}
+		if words := m.hotWords(); len(words) > 0 {
+			return min(1+min(6, len(words)), maxAux)
+		}
+		return 0
+	}
+	if len(mod.Hints) > 0 {
+		return min(min(6, len(mod.Hints)), maxAux)
+	}
+	return 0
 }
 
 // modalRect 与 overlayModal 使用同一套居中几何，供鼠标命中查表。
@@ -503,7 +554,7 @@ func (m Model) modalRect(mod Modal) (x, y, w, h int) {
 	if w < 8 {
 		w = max(4, m.width-2)
 	}
-	lines := modalLineCount(mod)
+	lines := m.modalLineCount(mod)
 	h = lines + 2
 	x = max(0, (m.width-w)/2)
 	y = max(0, (m.height-h)/2)
@@ -574,10 +625,13 @@ func (m Model) renderModalBox(mod Modal, w int) string {
 		lines = []string{
 			pad("搜索关键词", accentBG),
 			m.searchInputLine(mod, innerW),
+		}
+		lines = append(lines, m.searchModalAuxLines(mod, innerW, bg, textBG, accentBG, selBG)...)
+		lines = append(lines,
 			pad("", bg),
 			buttonRow("搜索", "取消", mod.Focus == 1),
-			pad("Enter 提交 · Esc 关闭 · Tab 切换", m.stylesForBG(bg)),
-		}
+			pad("Enter 提交 · Esc 关闭 · Tab 切换 · ↑/↓ 选热搜/建议", m.stylesForBG(bg)),
+		)
 	case ModalLogin:
 		title = "需要登录"
 		lines = []string{
@@ -603,6 +657,13 @@ func (m Model) renderModalBox(mod Modal, w int) string {
 			pad("", bg),
 			buttonRow("取消", "删除", mod.Focus == 0),
 			pad("只删除所选条目 · 重名曲目不会一起删除", m.stylesForBG(bg)),
+		}
+	case ModalClearHistory:
+		title = "清空播放历史"
+		lines = []string{
+			pad("确定清空本地播放历史？", textBG),
+			pad("只影响当前运行记录，不会改动酷狗云端历史", m.stylesForBG(bg)),
+			buttonRow("取消", "清空", mod.Focus == 0),
 		}
 	case ModalPlaylistPick:
 		title = "加入歌单"
@@ -635,10 +696,18 @@ func (m Model) renderModalBox(mod Modal, w int) string {
 			}
 		case PageSearch:
 			lines = []string{
-				pad("Enter 播放选中歌曲    v 歌曲/歌单", textBG),
+				pad("Enter 播放/打开    v 歌曲/歌单/专辑/歌手", textBG),
 				pad("c 收藏    a 下一首    / 重新搜索", textBG),
 				pad("r 重试上次搜索    ↑/↓ j/k 选择", textBG),
 				pad("1–8 切页    Tab 切换焦点    ? 帮助", textBG),
+				pad("任意键关闭", m.stylesForBG(bg)),
+			}
+		case PageAccount:
+			lines = []string{
+				pad("F5 扫码/切换账号    r 刷新资料    h 播放历史", textBG),
+				pad("播放历史：Enter 回放    x 清空    Esc 返回", textBG),
+				pad("F9/L 退出登录    F6 短信登录（phase 2）", textBG),
+				pad("1–8 切页    ? 帮助", textBG),
 				pad("任意键关闭", m.stylesForBG(bg)),
 			}
 		case PageFM:
@@ -680,6 +749,50 @@ func (m Model) renderModalBox(mod Modal, w int) string {
 
 func (m Model) stylesForBG(bg lipgloss.Style) lipgloss.Style {
 	return bg.Foreground(m.theme.Muted)
+}
+
+// searchModalAuxLines 渲染搜索窗的热搜或输入建议；空词用热搜，非空用建议。
+func (m Model) searchModalAuxLines(mod Modal, innerW int, bg, textBG, accentBG, selBG lipgloss.Style) []string {
+	pad := func(s string, style lipgloss.Style) string {
+		return style.Render(padRight(s, innerW))
+	}
+	lines := make([]string, 0, 7)
+	if strings.TrimSpace(mod.Text) == "" {
+		if m.hot.loading {
+			return []string{pad("正在加载热搜…", m.stylesForBG(bg))}
+		}
+		words := m.hotWords()
+		if len(words) == 0 {
+			return nil
+		}
+		lines = append(lines, pad("热搜", accentBG))
+		for i, word := range words {
+			if i >= 6 || len(lines) > m.searchModalAuxCount(mod)-1 {
+				break
+			}
+			marker := "  "
+			style := textBG
+			if i == mod.HotSel {
+				marker = "▸ "
+				style = selBG
+			}
+			lines = append(lines, pad("  "+marker+word, style))
+		}
+		return lines
+	}
+	for i, hint := range mod.Hints {
+		if i >= 6 || i >= m.searchModalAuxCount(mod) {
+			break
+		}
+		marker := "  "
+		style := textBG
+		if i == mod.HintSel {
+			marker = "▸ "
+			style = selBG
+		}
+		lines = append(lines, pad("  "+marker+hint, style))
+	}
+	return lines
 }
 
 func (m Model) searchInputLine(mod Modal, innerW int) string {
