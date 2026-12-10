@@ -227,6 +227,94 @@ func TestFMFeedbackFailureStillSwitches(t *testing.T) {
 	}
 }
 
+func TestFMImmersiveSkipUsesFMCursorNotQueue(t *testing.T) {
+	api := newFMFake()
+	q := testQueue()
+	m := New(player.NewFake(), WithAPI(api), WithAuthState(true), WithQueue(q), WithQueueSource(fakeSource))
+	sized, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = sized.(Model)
+	next, cmd := press(t, m, keyPress('2', "2"))
+	m = runCmds(t, next, cmd)
+	if m.nowPlaying != "fm-hash-0" {
+		t.Fatalf("FM 未起播：nowPlaying=%q", m.nowPlaying)
+	}
+	queueBefore, _ := q.Current()
+
+	next, cmd = press(t, m, keyPress('i', "i"))
+	m = runCmds(t, next, cmd)
+	if !m.immersive {
+		t.Fatal("i 应进入沉浸播放页")
+	}
+	next, cmd = press(t, m, keyPress('n', "n"))
+	m = runCmds(t, next, cmd)
+
+	calls, _, reports, _ := api.snapshot()
+	if len(calls) != 2 {
+		t.Fatalf("沉浸页 n 应切一首 FM，实际 FM 请求 %d", len(calls))
+	}
+	if calls[1].cursor.Action != kugou.FMActionPlay || calls[1].cursor.Previous.Hash != "fm-hash-0" {
+		t.Fatalf("切歌游标 = %+v，want action=play previous=fm-hash-0", calls[1])
+	}
+	if m.nowPlaying != "fm-hash-1" {
+		t.Fatalf("沉浸页 n 后 nowPlaying = %q，want fm-hash-1", m.nowPlaying)
+	}
+	if queueAfter, _ := q.Current(); queueAfter.Hash != queueBefore.Hash {
+		t.Fatalf("FM 切歌不应改动旧队列：before=%q after=%q", queueBefore.Hash, queueAfter.Hash)
+	}
+	found := false
+	for _, r := range reports {
+		if r.hash == "fm-hash-1" && !r.played {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("切到新 FM 曲目后应上报起播：%+v", reports)
+	}
+}
+
+func TestFMDesktopNextUsesFMCursor(t *testing.T) {
+	api := newFMFake()
+	m := openFM(t, 120, 40, api)
+
+	upd, cmd := m.Update(DesktopActionMsg{Kind: DesktopNext})
+	m = runCmds(t, upd.(Model), cmd)
+
+	calls, _, _, _ := api.snapshot()
+	if len(calls) != 2 {
+		t.Fatalf("桌面 Next 应切一首 FM，实际 FM 请求 %d", len(calls))
+	}
+	if calls[1].cursor.Action != kugou.FMActionPlay || calls[1].cursor.Previous.Hash != "fm-hash-0" {
+		t.Fatalf("桌面 Next 游标 = %+v，want action=play previous=fm-hash-0", calls[1])
+	}
+	if m.nowPlaying != "fm-hash-1" {
+		t.Fatalf("桌面 Next 后 nowPlaying = %q，want fm-hash-1", m.nowPlaying)
+	}
+}
+
+func TestFMDesktopPrevPromptsWithoutTouchingQueue(t *testing.T) {
+	api := newFMFake()
+	q := testQueue()
+	m := New(player.NewFake(), WithAPI(api), WithAuthState(true), WithQueue(q), WithQueueSource(fakeSource))
+	sized, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = sized.(Model)
+	next, cmd := press(t, m, keyPress('2', "2"))
+	m = runCmds(t, next, cmd)
+	queueBefore, _ := q.Current()
+
+	upd, cmd := m.Update(DesktopActionMsg{Kind: DesktopPrev})
+	m = runCmds(t, upd.(Model), cmd)
+
+	if calls, _, _, _ := api.snapshot(); len(calls) != 1 {
+		t.Fatalf("FM 没有上一首，不应发起 FM 请求，实际 %d", len(calls))
+	}
+	if queueAfter, _ := q.Current(); queueAfter.Hash != queueBefore.Hash {
+		t.Fatalf("FM 上一首不应改动旧队列：before=%q after=%q", queueBefore.Hash, queueAfter.Hash)
+	}
+	if !strings.Contains(m.status, "没有上一首") || !strings.Contains(m.status, "n 下一首") {
+		t.Fatalf("FM 上一首提示 = %q", m.status)
+	}
+}
+
 func TestFMBatchAndChannel(t *testing.T) {
 	api := newFMFake()
 	m := openFM(t, 120, 40, api)

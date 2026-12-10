@@ -790,7 +790,12 @@ func (m *Model) afterTrackStarted(song kugou.Song) tea.Cmd {
 }
 
 // skipTrack 手动上一首/下一首；失败停在目标曲目，不继续跳。
+// 私人 FM 接管播放时，全局 n/b、沉浸页与桌面 MPRIS 都必须走 FM 游标，
+// 不能落到旧队列（FM 不写 player.Queue，旧队列可能为空或已过期）。
 func (m *Model) skipTrack(delta int) tea.Cmd {
+	if m.fm.active {
+		return m.fmSkip(delta)
+	}
 	if m.queue == nil || m.queue.Len() == 0 {
 		m.status = "队列为空 · 先去每日推荐按 Enter 播放"
 		return nil

@@ -272,6 +272,29 @@ func (m *Model) fmNext() tea.Cmd {
 	return m.fmAdvance(false)
 }
 
+// fmSkip 承接 FM 模式下的全局上一首/下一首入口（沉浸页、MPRIS、全局 n/b）。
+// 下一首复用 FM 游标并沿用“起播后上报”的语义；FM 没有上一首历史，
+// 明确提示而不要操作旧队列。
+func (m *Model) fmSkip(delta int) tea.Cmd {
+	if delta >= 0 {
+		if !m.fm.hasCurrent {
+			if m.fm.loading {
+				m.status = "私人 FM · 正在调频… · 完成后按 n 下一首"
+			} else {
+				m.status = "私人 FM 暂无推荐 · 回 FM 页 b 换一批 · m 切换频道"
+			}
+			return nil
+		}
+		return m.fmNext()
+	}
+	if m.fm.loading {
+		m.status = "私人 FM 暂无上一首 · 正在拉取下一首… · n 下一首"
+		return nil
+	}
+	m.status = "私人 FM 没有上一首 · n 下一首 · 回 FM 页 b 换一批"
+	return nil
+}
+
 // fmAutoNext 在自然播完后推进一次；同一首的结束只处理一次。
 func (m *Model) fmAutoNext() tea.Cmd {
 	return m.fmAdvance(true)
