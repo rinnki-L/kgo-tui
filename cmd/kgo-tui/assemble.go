@@ -122,6 +122,7 @@ type app struct {
 	Cache    *imagecache.Cache
 	Logger   logSink
 	Store    *settingsStore
+	Desktop  *desktopRuntime
 	Warnings []string
 
 	Authenticated bool
@@ -368,6 +369,11 @@ func (a *app) Close() {
 			a.refreshCancel()
 		}
 		a.refreshWG.Wait()
+
+		a.trace("close-desktop")
+		if a.Desktop != nil {
+			a.Desktop.Close()
+		}
 
 		a.trace("close-playback")
 		if a.Playback != nil {

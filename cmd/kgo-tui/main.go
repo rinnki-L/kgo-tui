@@ -40,6 +40,8 @@ func run() int {
 	}
 
 	app := assemble(paths, settings, assembleDeps{})
+	// 桌面集成（MPRIS）是可选项：无会话总线/名字被占用时静默降级，不影响 TUI。
+	app.Desktop = startDesktop(app)
 
 	program := tea.NewProgram(tui.New(app.Playback, tuiOptions(app)...))
 	// 后台补设备 dfid、刷新 token；不阻塞首帧，失败只影响后续在线能力。
