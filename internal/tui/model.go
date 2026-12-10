@@ -433,6 +433,11 @@ type Model struct {
 	lastPlayer player.PlayerState
 	advancing  bool
 
+	// 无缝衔接：记录引擎跨曲目计数，识别它已自行接管下一首的边界。
+	lastTrackSeq uint64
+	gaplessAhead bool   // 队列已因 NextReady 提前推进，等待 TrackSeq 确认
+	nextNote     string // 最近一次无法无缝衔接的可读原因
+
 	// 歌词与封面：异步加载、按代次丢弃过期结果。
 	lyric    lyricState
 	lyrics   map[string][]kugou.LyricLine
@@ -481,6 +486,7 @@ func New(pb player.Playback, opts ...Option) Model {
 		volume:   defaultVolume,
 		status:   "骨架就绪 · 按 1–8 切页 · ? 帮助 · q 退出",
 		queue:    player.NewQueue(),
+		settings: config.Settings{Gapless: true},
 		lyrics:   map[string][]kugou.LyricLine{},
 		liked:    map[string]bool{},
 		fm:       fmState{mode: kugou.FMModeNormal},
@@ -499,6 +505,12 @@ func New(pb player.Playback, opts ...Option) Model {
 	}
 	// 设置里的均衡器在构造期应用一次；播放器不支持时静默跳过。
 	m.applyEqualizer(false)
+	// 无缝衔接默认开启；有设置存储时 WithSettingsStore 已按盘上值应用过。
+	m.applyGapless()
+	// 记录当前边界计数，避免把构造前已发生的切歌误判为本次 tick 的新边界。
+	if reader, ok := m.playback.(trackSeqReader); ok {
+		m.lastTrackSeq = reader.TrackSeq()
+	}
 	m.publishDesktop()
 	return m
 }

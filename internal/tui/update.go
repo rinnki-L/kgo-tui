@@ -84,6 +84,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case trackEndMsg:
 		return m, m.onTrackEndMsg(msg)
 
+	case nextPrefetchMsg:
+		return m, m.onNextPrefetchMsg(msg)
+
 	case fmTuneMsg:
 		return m, m.onFMTuneMsg(msg)
 

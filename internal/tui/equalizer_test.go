@@ -151,7 +151,9 @@ func TestEqualizerUnsupportedPlayerWarns(t *testing.T) {
 }
 
 func TestEqualizerSnapshots(t *testing.T) {
-	store := &staticStore{load: config.Settings{Equalizer: []float64{6, 3, 0, -6, -12, 0, 4, 8, 0, 12}}}
+	settings := config.DefaultSettings()
+	settings.Equalizer = []float64{6, 3, 0, -6, -12, 0, 4, 8, 0, 12}
+	store := &staticStore{load: settings}
 	m := openEqualizer(t, 120, 40, store, &eqFake{Fake: player.NewFake()})
 	m = settingsCursorTo(t, m, settingsEqualizerRow)
 	assertFullFrame(t, m, 120, 40)

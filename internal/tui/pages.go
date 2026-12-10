@@ -714,6 +714,8 @@ func (m *Model) playSelected() tea.Cmd {
 	}
 	m.playGen++
 	m.advancing = false
+	m.gaplessAhead = false
+	m.nextNote = ""
 	m.detachFM()
 	m.clearMediaForSwitch()
 	m.nowSong = song
@@ -757,6 +759,8 @@ func (m *Model) playQueueCurrent() tea.Cmd {
 func (m *Model) startQueueCurrent(song kugou.Song) tea.Cmd {
 	m.playGen++
 	m.advancing = false
+	m.gaplessAhead = false
+	m.nextNote = ""
 	m.detachFM()
 	m.clearMediaForSwitch()
 	m.nowSong = song
@@ -801,7 +805,11 @@ func (m *Model) onPlayResult(msg playResultMsg) tea.Cmd {
 	}
 	// 曲目真正起播后再发布桌面快照：cmd 侧据此发切歌通知并更新 MPRIS 元数据。
 	m.publishDesktop()
-	return m.afterTrackStarted(msg.song)
+	cmds := []tea.Cmd{m.afterTrackStarted(msg.song)}
+	if cmd := m.prefetchNextCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	return tea.Batch(cmds...)
 }
 
 // afterTrackStarted 在曲目真正起播后记录本地历史、对齐歌词/封面并维持 tick。
@@ -855,9 +863,16 @@ func (m *Model) skipTrack(delta int) tea.Cmd {
 	return m.startQueueCurrent(song)
 }
 
-// pollTrackEnd 在帧 tick 里识别自然播完：上一帧在播、现在暂停且到达结尾。
+// pollTrackEnd 在帧 tick 里识别自然播完：引擎无缝接管下一首时 TrackSeq +1，
+// 直接推进队列而不重新 Load；退回常规路径时上一帧在播、现在暂停且到达结尾。
 func (m *Model) pollTrackEnd() tea.Cmd {
-	if m.playback == nil || m.nowPlaying == "" || m.advancing {
+	if m.playback == nil {
+		return nil
+	}
+	if cmd, changed := m.pollGaplessBoundary(); changed {
+		return cmd
+	}
+	if m.nowPlaying == "" || m.advancing {
 		return nil
 	}
 	cur := m.playback.State()
@@ -878,6 +893,13 @@ func (m *Model) pollTrackEnd() tea.Cmd {
 	if m.queue == nil {
 		return nil
 	}
+	// 引擎已预热下一首但尚未接管（例如停在采样边界前的末尾）：
+	// 只推进队列指针与显示，绝不重新 Load 设备。
+	if m.nextReady() {
+		m.fallbackReason()
+		return m.advanceQueueForGapless(true, "正在无缝衔接下一首…")
+	}
+	m.fallbackReason()
 	return m.autoNext()
 }
 
@@ -896,6 +918,9 @@ func (m *Model) autoNext() tea.Cmd {
 	m.nowSong = next
 	m.nowPlaying = ""
 	m.status = "正在加载下一首：" + songLabel(next) + "…"
+	if m.nextNote != "" {
+		m.status = m.nextNote + " · " + m.status
+	}
 	return trackEndCmd(m.queue, next, m.playGen)
 }
 
@@ -934,7 +959,11 @@ func (m *Model) onTrackEndMsg(msg trackEndMsg) tea.Cmd {
 	m.status = "正在播放：" + songLabel(msg.song)
 	// 曲目真正起播后再发布桌面快照：cmd 侧据此发切歌通知并更新 MPRIS 元数据。
 	m.publishDesktop()
-	return m.afterTrackStarted(msg.song)
+	cmds := []tea.Cmd{m.afterTrackStarted(msg.song)}
+	if cmd := m.prefetchNextCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	return tea.Batch(cmds...)
 }
 
 // insertNext 把选中歌曲插到当前播放项之后；已在队列中则移动而非重复。

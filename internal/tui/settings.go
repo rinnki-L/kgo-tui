@@ -14,10 +14,11 @@ import (
 
 // settingsRows 是设置页的固定行数（版本行为只读信息）。
 const (
-	settingsRows         = 8
+	settingsRows         = 9
 	settingsVolumeRow    = 5
 	settingsVersionRow   = 6
 	settingsEqualizerRow = 7
+	settingsGaplessRow   = 8
 )
 
 // equalizerFreqLabels 是 10 段 EQ 的频率标签，与 player.EqualizerBands 对齐。
@@ -338,6 +339,16 @@ func (m *Model) adjustSettings(delta int) tea.Cmd {
 	case settingsEqualizerRow:
 		m.status = "均衡器 · ←/→ 选段 · +/- 调 1 dB · 0/m 复位当前段 · x 全平"
 		return nil
+	case settingsGaplessRow:
+		m.settings.Gapless = !m.settings.Gapless
+		if m.applyGapless() {
+			m.status = "无缝衔接：" + onOff(m.settings.Gapless) + "（已立即生效）"
+			if !m.settings.Gapless {
+				m.status += " · 下一首起按常规切歌"
+			}
+		} else {
+			m.status = "无缝衔接：" + onOff(m.settings.Gapless) + " · 当前播放器不支持，偏好已保存但未生效"
+		}
 	default:
 		return nil
 	}
@@ -470,6 +481,8 @@ func (m Model) settingsRowValues() [settingsRows][3]string {
 	rows[settingsVersionRow] = [3]string{"版本", Version, "kgo-tui " + Version}
 	eq := m.equalizerRowDisplay()
 	rows[settingsEqualizerRow] = [3]string{"均衡器", eq, eq}
+	gapless := onOff(m.settings.Gapless)
+	rows[settingsGaplessRow] = [3]string{"无缝衔接", gapless, "‹ " + gapless + " ›"}
 	return rows
 }
 
@@ -536,6 +549,9 @@ func settingsNotes(m Model) []string {
 	}
 	if m.settingsCursor == settingsEqualizerRow {
 		notes = append(notes, "均衡器：←/→ 选段 · +/- 1 dB（-12..+12）· 0/m 复位 · x 全平")
+	}
+	if m.settingsCursor == settingsGaplessRow {
+		notes = append(notes, "无缝衔接：开场自动预载下一首；关闭后曲目边界按常规切歌")
 	}
 	if m.equalizerNote != "" {
 		notes = append(notes, m.equalizerNote)
