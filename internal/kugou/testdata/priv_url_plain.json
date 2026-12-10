@@ -51,7 +51,7 @@
       "fail_process": 0,
       "info": {
         "tracker_url": [
-          "https://fs.youthandroid.kugou.com/fixture/v3/plainflac/yp/full/quflac.mflac?ct=1700003600"
+          "https://fs.youthandroid.kugou.com/fixture/v3/plainflac/yp/full/quflac.flac?ct=1700003600"
         ],
         "en_tracker_url": [],
         "extname": "flac",
