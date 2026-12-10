@@ -1,0 +1,123 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+)
+
+// Settings 是用户可持久化的偏好。字段变化时保持向后兼容：未知字段忽略，
+// 缺失字段取默认值。
+type Settings struct {
+	Quality         string `json:"quality"`          // "128" / "320" / "flac"
+	Shuffle         bool   `json:"shuffle"`          // 随机播放
+	LyricsMode      string `json:"lyrics_mode"`      // "text" / "translation" / ...
+	Theme           string `json:"theme"`            // "auto" / "dark" / "light"
+	ImageProtocol   string `json:"image_protocol"`   // "auto" / "kitty" / "iterm2" / "sixel" / "half" / "off"
+	HTTPConcurrency int    `json:"http_concurrency"` // HTTP 并发上限
+}
+
+// DefaultSettings 返回所有默认值。
+func DefaultSettings() Settings {
+	return Settings{
+		Quality:         "320",
+		Shuffle:         false,
+		LyricsMode:      "text",
+		Theme:           "auto",
+		ImageProtocol:   "auto",
+		HTTPConcurrency: 4,
+	}
+}
+
+// Normalize 把空值或非法值收敛到默认值，避免调用方各自兜底。
+func (s Settings) Normalize() Settings {
+	d := DefaultSettings()
+	if s.Quality == "" {
+		s.Quality = d.Quality
+	}
+	if s.Theme == "" {
+		s.Theme = d.Theme
+	}
+	if s.LyricsMode == "" {
+		s.LyricsMode = d.LyricsMode
+	}
+	if s.ImageProtocol == "" {
+		s.ImageProtocol = d.ImageProtocol
+	}
+	if s.HTTPConcurrency <= 0 {
+		s.HTTPConcurrency = d.HTTPConcurrency
+	}
+	return s
+}
+
+// LoadSettings 读取设置。文件不存在返回默认值；解析失败返回默认值与错误，
+// 但不会改动磁盘上的文件。
+func LoadSettings(path string) (Settings, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return DefaultSettings(), nil
+		}
+		return DefaultSettings(), err
+	}
+	var s Settings
+	if err := json.Unmarshal(data, &s); err != nil {
+		return DefaultSettings(), fmt.Errorf("解析设置 %s: %w", path, err)
+	}
+	return s.Normalize(), nil
+}
+
+// SaveSettings 原子写入设置，权限 0644。
+func SaveSettings(path string, s Settings) error {
+	data, err := json.MarshalIndent(s.Normalize(), "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return atomicWrite(path, data, 0o644)
+}
+
+// atomicWrite 用「临时文件 + rename」原子替换目标文件。
+// 临时文件先 chmod 到目标权限，再 fsync 文件与目录。
+func atomicWrite(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		// rename 成功后 Remove 会失败，忽略即可。
+		_ = os.Remove(tmpName)
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
