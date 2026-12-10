@@ -20,6 +20,7 @@ const (
 	hitProgress
 	hitVolume
 	hitHelp
+	hitModalButton
 )
 
 // hitRegion 是 View() 时生成的矩形命中区，鼠标消息到达时只查表。
@@ -55,6 +56,33 @@ type mouseActionMsg struct {
 	now    time.Time
 }
 
+// modalButtonHit 生成栈顶弹窗按钮的命中区；坐标与 overlayModal 的居中一致。
+func (m Model) modalButtonHit(hits hitTable) hitTable {
+	mod, ok := m.topModal()
+	if !ok || m.width <= 0 || m.height <= 0 {
+		return hits
+	}
+	labels, hasButtons := modalButtonLabels(mod)
+	if !hasButtons {
+		return hits
+	}
+	x, y, w, h := m.modalRect(mod)
+	if w <= 2 || h <= 2 {
+		return hits
+	}
+	row := y + 1 + modalButtonRow(mod)
+	if row < y || row >= y+h || row >= m.height {
+		return hits
+	}
+	b1w := 2 + width(labels[0])
+	b2w := 2 + width(labels[1])
+	hits = append(hits,
+		hitRegion{kind: hitModalButton, x0: x + 1, y0: row, w: b1w, h: 1, index: 0},
+		hitRegion{kind: hitModalButton, x0: x + 1 + b1w + 3, y0: row, w: b2w, h: 1, index: 1},
+	)
+	return hits
+}
+
 // hitRegions 基于当前（上一帧）布局生成命中区。
 func (m Model) hitRegions() hitTable {
 	if m.width <= 0 || m.height <= 0 {
@@ -85,7 +113,7 @@ func (m Model) hitRegions() hitTable {
 		vis := m.visibleItems(innerH)
 		for i := 0; i < vis; i++ {
 			idx := st.scroll + i
-			if idx >= m.page.listCount() {
+			if idx >= m.listCount() {
 				break
 			}
 			hits = append(hits, hitRegion{
@@ -125,7 +153,7 @@ func (m Model) hitRegions() hitTable {
 		})
 	}
 
-	return hits
+	return m.modalButtonHit(hits)
 }
 
 // onMouse 把上一帧命中表封进 OnMouse 回调；命中后返回一条 Update 可处理的 Msg。

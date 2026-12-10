@@ -1,0 +1,549 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/rinnki-L/kgo-tui/internal/kugou"
+	"github.com/rinnki-L/kgo-tui/internal/player"
+)
+
+// authState 记录登录态可信度。nil API 视为数据服务不可用。
+type authState int
+
+const (
+	authUnknown authState = iota
+	authLoggedIn
+	authLoggedOut
+	authUnavailable
+)
+
+// dailyState 是每日推荐页的数据与加载态。
+type dailyState struct {
+	songs   []kugou.Song
+	loading bool
+	err     error
+}
+
+// searchKind 是搜索页当前展示的结果类型。
+type searchKind int
+
+const (
+	searchKindSongs searchKind = iota
+	searchKindPlaylists
+)
+
+// searchState 是搜索页两类结果的数据与加载态。
+type searchState struct {
+	kind searchKind
+
+	songs     []kugou.Song
+	playlists []kugou.Playlist
+
+	songsLoading, playlistsLoading bool
+	songsDone, playlistsDone       bool
+	songsErr, playlistsErr         error
+
+	// kindPinned 表示用户手动按过 v，此后不再自动切到歌单视图。
+	kindPinned bool
+}
+
+// ---- 异步消息：全部带代次，Update 里比对后丢弃过期结果 ----
+
+type dailyMsg struct {
+	gen   uint64
+	songs []kugou.Song
+	err   error
+}
+
+type searchSongsMsg struct {
+	gen     uint64
+	keyword string
+	songs   []kugou.Song
+	hasMore bool
+	err     error
+}
+
+type searchPlaylistsMsg struct {
+	gen       uint64
+	keyword   string
+	playlists []kugou.Playlist
+	hasMore   bool
+	err       error
+}
+
+type playResultMsg struct {
+	gen  uint64
+	song kugou.Song
+	err  error
+}
+
+type favoriteMsg struct {
+	hash  string
+	liked bool
+	err   error
+}
+
+// ---- 请求命令 ----
+
+func dailyCmd(api kugou.MusicAPI, gen uint64) tea.Cmd {
+	return func() tea.Msg {
+		songs, err := api.DailySongs(context.Background())
+		return dailyMsg{gen: gen, songs: songs, err: err}
+	}
+}
+
+func searchSongsCmd(api kugou.MusicAPI, keyword string, gen uint64) tea.Cmd {
+	return func() tea.Msg {
+		songs, hasMore, err := api.Search(context.Background(), keyword, 1)
+		return searchSongsMsg{gen: gen, keyword: keyword, songs: songs, hasMore: hasMore, err: err}
+	}
+}
+
+func searchPlaylistsCmd(api kugou.MusicAPI, keyword string, gen uint64) tea.Cmd {
+	return func() tea.Msg {
+		playlists, hasMore, err := api.SearchPlaylists(context.Background(), keyword, 1)
+		return searchPlaylistsMsg{gen: gen, keyword: keyword, playlists: playlists, hasMore: hasMore, err: err}
+	}
+}
+
+// playCmd 取播放地址并交给播放层。全部 IO 发生在这条一次性 goroutine 里。
+func playCmd(api kugou.MusicAPI, pb player.Playback, song kugou.Song, q kugou.Quality, gen uint64) tea.Cmd {
+	return func() tea.Msg {
+		ctx := context.Background()
+		src, err := api.SongURL(ctx, song, q)
+		if err != nil {
+			return playResultMsg{gen: gen, song: song, err: err}
+		}
+		if pb != nil {
+			if err := pb.Load(ctx, src); err != nil {
+				return playResultMsg{gen: gen, song: song, err: err}
+			}
+			if err := pb.Play(); err != nil {
+				return playResultMsg{gen: gen, song: song, err: err}
+			}
+		}
+		return playResultMsg{gen: gen, song: song}
+	}
+}
+
+func favoriteCmd(api kugou.MusicAPI, song kugou.Song, liked bool) tea.Cmd {
+	return func() tea.Msg {
+		err := api.Favorite(context.Background(), song, liked)
+		return favoriteMsg{hash: song.Hash, liked: liked, err: err}
+	}
+}
+
+// ---- 列表数据访问 ----
+
+// listCount 返回当前页真实可选条目数；0 表示不是列表页，渲染状态页。
+func (m Model) listCount() int {
+	switch m.page {
+	case PageDaily:
+		return len(m.daily.songs)
+	case PageSearch:
+		if m.search.kind == searchKindSongs {
+			return len(m.search.songs)
+		}
+		return len(m.search.playlists)
+	case PagePlaylists:
+		return 12 // 我的歌单页归后续代理，仍用占位条目
+	case PageQueue:
+		return 8 // 播放队列页归后续代理
+	}
+	return 0
+}
+
+// currentSongs 返回当前页可播放的歌曲列表（歌单结果没有歌曲）。
+func (m Model) currentSongs() []kugou.Song {
+	switch m.page {
+	case PageDaily:
+		return m.daily.songs
+	case PageSearch:
+		if m.search.kind == searchKindSongs {
+			return m.search.songs
+		}
+	}
+	return nil
+}
+
+func (m Model) selectedSong() (kugou.Song, bool) {
+	songs := m.currentSongs()
+	st := m.contentState()
+	if st.sel < 0 || st.sel >= len(songs) {
+		return kugou.Song{}, false
+	}
+	return songs[st.sel], true
+}
+
+func songLabel(s kugou.Song) string {
+	artist := artistLine(s)
+	if artist == "" {
+		return s.Title
+	}
+	return s.Title + " — " + artist
+}
+
+func artistLine(s kugou.Song) string {
+	return strings.Join(s.Artists, " / ")
+}
+
+// errReason 把哨兵错误翻译成用户能看懂的原因。
+func errReason(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, kugou.ErrNotLoggedIn):
+		return "未登录"
+	case errors.Is(err, kugou.ErrNoCopyright):
+		return "无版权"
+	case errors.Is(err, kugou.ErrVIPOnly):
+		return "需要 VIP"
+	case errors.Is(err, kugou.ErrURLExpired):
+		return "播放地址已过期"
+	case errors.Is(err, kugou.ErrNetwork):
+		return "网络失败"
+	default:
+		return err.Error()
+	}
+}
+
+// ---- 每日推荐 ----
+
+// reloadDaily 发起一次新的每日推荐请求；旧代次回包会被丢弃。
+func (m *Model) reloadDaily() tea.Cmd {
+	if m.api == nil {
+		m.status = "数据服务未接入 · 无法加载每日推荐"
+		return nil
+	}
+	m.dailyGen++
+	m.daily.loading = true
+	m.daily.err = nil
+	return dailyCmd(m.api, m.dailyGen)
+}
+
+func (m *Model) onDailyMsg(msg dailyMsg) tea.Cmd {
+	if msg.gen != m.dailyGen {
+		return nil // 过期回包，丢弃
+	}
+	m.daily.loading = false
+
+	if msg.err != nil {
+		if errors.Is(msg.err, kugou.ErrNotLoggedIn) {
+			m.auth = authLoggedOut
+			m.daily.songs = nil
+			m.daily.err = nil
+			if m.page == PageDaily {
+				m.status = "需要登录后才能加载每日推荐 · F5 扫码 · 8 账号页"
+			}
+			return nil
+		}
+		m.daily.err = msg.err
+		if m.page == PageDaily {
+			if len(m.daily.songs) == 0 {
+				m.status = "加载每日推荐失败：" + errReason(msg.err) + " · 按 r 重试"
+			} else {
+				m.status = "加载失败，已保留上一份推荐 · 按 r 重试"
+			}
+		}
+		return nil
+	}
+
+	m.auth = authLoggedIn
+	m.daily.err = nil
+	m.daily.songs = msg.songs
+	if m.page == PageDaily {
+		if len(m.daily.songs) == 0 {
+			m.status = "暂无推荐歌曲 · 按 r 重新加载 · / 搜索"
+		} else if m.searchQuery == "" {
+			m.status = fmt.Sprintf("每日推荐 · 共 %d 首 · Enter 播放 · c 收藏 · a 下一首", len(m.daily.songs))
+		}
+	}
+	m.clampContent(m.contentInnerHeight())
+	return nil
+}
+
+// ---- 搜索 ----
+
+// submitSearch 提交当前 searchQuery；空关键词不发请求。
+func (m *Model) submitSearch() tea.Cmd {
+	q := strings.TrimSpace(m.searchQuery)
+	if q == "" {
+		m.status = "请输入搜索关键词"
+		return nil
+	}
+	m.searchQuery = q
+
+	m.searchGen++
+	gen := m.searchGen
+	m.search = searchState{
+		kind:             searchKindSongs,
+		songsLoading:     true,
+		playlistsLoading: true,
+	}
+	m.setContentState(contentState{})
+
+	if m.api == nil {
+		m.search.songsLoading = false
+		m.search.playlistsLoading = false
+		m.search.songsDone = true
+		m.search.playlistsDone = true
+		m.status = "搜索不可用：数据服务未接入 · F5 登录"
+		return nil
+	}
+
+	m.status = "正在搜索「" + q + "」…"
+	api := m.api
+	return tea.Batch(
+		searchSongsCmd(api, q, gen),
+		searchPlaylistsCmd(api, q, gen),
+	)
+}
+
+// rerunSearch 由 r 触发：重新执行上次查询，不切换页面。
+func (m *Model) rerunSearch() tea.Cmd {
+	if m.searchQuery == "" {
+		m.status = "请按 / 输入搜索关键词"
+		return nil
+	}
+	return m.submitSearch()
+}
+
+func (m *Model) onSearchSongsMsg(msg searchSongsMsg) {
+	if msg.gen != m.searchGen {
+		return
+	}
+	m.search.songsLoading = false
+	m.search.songsDone = true
+	m.search.songsErr = msg.err
+	m.search.songs = msg.songs
+	m.afterSearchResult()
+}
+
+func (m *Model) onSearchPlaylistsMsg(msg searchPlaylistsMsg) {
+	if msg.gen != m.searchGen {
+		return
+	}
+	m.search.playlistsLoading = false
+	m.search.playlistsDone = true
+	m.search.playlistsErr = msg.err
+	m.search.playlists = msg.playlists
+	m.afterSearchResult()
+}
+
+func (m *Model) afterSearchResult() {
+	// 只有歌单结果时自动切到歌单视图；用户按过 v 后尊重用户选择。
+	if !m.search.kindPinned &&
+		m.search.songsDone && m.search.playlistsDone &&
+		len(m.search.songs) == 0 && len(m.search.playlists) > 0 &&
+		m.search.songsErr == nil {
+		m.search.kind = searchKindPlaylists
+		m.setContentState(contentState{})
+	}
+	m.clampContent(m.contentInnerHeight())
+	if m.page == PageSearch {
+		m.status = m.searchStatus()
+	}
+}
+
+func (m *Model) searchStatus() string {
+	s := &m.search
+	switch {
+	case s.songsLoading || s.playlistsLoading:
+		return "正在搜索「" + m.searchQuery + "」…"
+	case s.songsErr != nil && s.playlistsErr != nil:
+		return "搜索失败：" + errReason(s.songsErr) + " · 按 r 重试"
+	case s.songsErr != nil:
+		return fmt.Sprintf("歌曲搜索失败 · 歌单 %d 个 · 按 r 重试", len(s.playlists))
+	case s.playlistsErr != nil:
+		return fmt.Sprintf("找到歌曲 %d 首 · 歌单搜索失败 · 按 r 重试", len(s.songs))
+	case len(s.songs) == 0 && len(s.playlists) == 0:
+		return "没有找到「" + m.searchQuery + "」· 按 / 重新搜索"
+	default:
+		return fmt.Sprintf("找到歌曲 %d 首 · 歌单 %d 个（按 v 切换）", len(s.songs), len(s.playlists))
+	}
+}
+
+// toggleSearchKind 在歌曲/歌单结果间切换，并重置该视图的选中位置。
+func (m *Model) toggleSearchKind() {
+	if m.searchQuery == "" {
+		m.status = "请按 / 输入搜索关键词"
+		return
+	}
+	if m.search.kind == searchKindSongs {
+		m.search.kind = searchKindPlaylists
+	} else {
+		m.search.kind = searchKindSongs
+	}
+	m.search.kindPinned = true
+	m.setContentState(contentState{})
+	m.clampContent(m.contentInnerHeight())
+	m.status = m.searchStatus()
+}
+
+// ---- 播放与队列上下文 ----
+
+// playSelected 从当前列表起播；整单作为队列上下文。
+func (m *Model) playSelected() tea.Cmd {
+	if m.api == nil {
+		m.auth = authUnavailable
+		m.pushModal(newLoginModal("播放在线歌曲需要登录，当前数据服务未接入。"))
+		m.status = "数据服务未接入 · 无法播放在线曲目"
+		return nil
+	}
+	if m.auth == authLoggedOut {
+		m.pushModal(newLoginModal("播放在线歌曲需要登录。"))
+		m.status = "需要登录后才能播放 · F5 扫码 · 8 账号页"
+		return nil
+	}
+
+	songs := m.currentSongs()
+	if len(songs) == 0 {
+		if m.page == PageSearch && m.search.kind == searchKindPlaylists {
+			m.status = "当前是歌单结果 · 按 v 切回歌曲后播放"
+			return nil
+		}
+		m.status = "当前没有可播放的歌曲 · 按 r 刷新 · / 搜索"
+		return nil
+	}
+
+	idx := m.contentState().sel
+	if idx < 0 || idx >= len(songs) {
+		idx = 0
+	}
+	song := songs[idx]
+
+	m.queue = append([]kugou.Song(nil), songs...)
+	m.queueIdx = idx
+	m.queueSource = m.page.Title()
+	m.playGen++
+	m.status = "正在加载：" + songLabel(song) + "…"
+	return playCmd(m.api, m.playback, song, m.quality, m.playGen)
+}
+
+func (m *Model) onPlayResult(msg playResultMsg) tea.Cmd {
+	if msg.gen != m.playGen {
+		return nil // 过期起播结果，丢弃
+	}
+	if msg.err != nil {
+		if errors.Is(msg.err, kugou.ErrNotLoggedIn) {
+			m.auth = authLoggedOut
+			m.pushModal(newLoginModal("播放在线歌曲需要登录。"))
+			m.status = "需要登录后才能播放 · F5 扫码 · 8 账号页"
+			return nil
+		}
+		m.status = "播放失败：" + errReason(msg.err) + " · Enter 重试"
+		return nil
+	}
+	m.nowPlaying = msg.song.Hash
+	m.status = "正在播放：" + songLabel(msg.song)
+	return m.ensureTick()
+}
+
+// insertNext 把选中歌曲插到当前播放项之后；已在队列中则移动而非重复。
+func (m *Model) insertNext() {
+	song, ok := m.selectedSong()
+	if !ok {
+		m.status = "当前没有可插入的歌曲"
+		return
+	}
+	if len(m.queue) == 0 {
+		m.status = "队列为空 · 先在列表按 Enter 起播"
+		return
+	}
+	for i := 0; i < len(m.queue); i++ {
+		if m.queue[i].Hash != song.Hash {
+			continue
+		}
+		if i == m.queueIdx {
+			m.status = "该曲目正在播放 · 无需插入下一首"
+			return
+		}
+		m.queue = append(m.queue[:i], m.queue[i+1:]...)
+		if i < m.queueIdx {
+			m.queueIdx--
+		}
+		break
+	}
+	pos := m.queueIdx + 1
+	if pos < 0 {
+		pos = 0
+	}
+	if pos > len(m.queue) {
+		pos = len(m.queue)
+	}
+	m.queue = append(m.queue, kugou.Song{})
+	copy(m.queue[pos+1:], m.queue[pos:])
+	m.queue[pos] = song
+	m.status = "已插入下一首：" + songLabel(song)
+}
+
+// toggleFavorite 乐观更新选中歌曲的收藏态，失败回滚并提示。
+func (m *Model) toggleFavorite() tea.Cmd {
+	song, ok := m.selectedSong()
+	if !ok {
+		m.status = "当前没有可收藏的歌曲"
+		return nil
+	}
+	if m.api == nil {
+		m.status = "收藏需要登录 · F5 扫码"
+		return nil
+	}
+	if m.auth == authLoggedOut {
+		m.pushModal(newLoginModal("收藏歌曲需要登录。"))
+		m.status = "需要登录后才能收藏 · F5 扫码"
+		return nil
+	}
+
+	liked := !song.Liked
+	m.setLiked(song.Hash, liked)
+	song.Liked = liked
+	if liked {
+		m.status = "已收藏：" + songLabel(song)
+	} else {
+		m.status = "已取消收藏：" + songLabel(song)
+	}
+	return favoriteCmd(m.api, song, liked)
+}
+
+func (m *Model) onFavoriteMsg(msg favoriteMsg) {
+	if msg.err == nil {
+		return
+	}
+	// 回滚：只在当前值仍等于乐观值时撤销，避免覆盖用户后续操作。
+	revert := msg.liked
+	m.setLikedIf(msg.hash, &revert, !msg.liked)
+	if errors.Is(msg.err, kugou.ErrNotLoggedIn) {
+		m.auth = authLoggedOut
+		m.pushModal(newLoginModal("收藏歌曲需要登录。"))
+		m.status = "收藏失败：需要登录 · F5 扫码"
+		return
+	}
+	m.status = "收藏失败：" + errReason(msg.err) + " · 可再按 c 重试"
+}
+
+// setLiked 把两个列表里同一 Hash 的收藏态改成 liked。
+func (m *Model) setLiked(hash string, liked bool) {
+	m.setLikedIf(hash, nil, liked)
+}
+
+// setLikedIf 仅在当前值匹配 from 时改写（from 为 nil 表示无条件）。
+func (m *Model) setLikedIf(hash string, from *bool, to bool) {
+	apply := func(songs []kugou.Song) {
+		for i := range songs {
+			if songs[i].Hash != hash {
+				continue
+			}
+			if from != nil && songs[i].Liked != *from {
+				continue
+			}
+			songs[i].Liked = to
+		}
+	}
+	apply(m.daily.songs)
+	apply(m.search.songs)
+}

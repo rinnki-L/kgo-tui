@@ -87,7 +87,11 @@ func (m Model) renderNav(h int) string {
 	}
 
 	// 登录状态固定在导航底部。
-	login := m.styles.Warning.Render("○ 未登录")
+	loginLabel, loginStyle := "○ 未登录", m.styles.Warning
+	if m.auth == authLoggedIn {
+		loginLabel, loginStyle = "● 已登录", m.styles.Playing
+	}
+	login := loginStyle.Render(loginLabel)
 	for len(rows) < innerH-1 {
 		rows = append(rows, strings.Repeat(" ", innerW))
 	}
@@ -106,6 +110,19 @@ func (m Model) renderContent(h int) string {
 	if m.detail {
 		title += " · 详情"
 	}
+	switch m.page {
+	case PageDaily:
+		if n := len(m.daily.songs); n > 0 {
+			title += fmt.Sprintf(" · 共 %d 首", n)
+		}
+	case PageSearch:
+		switch m.search.kind {
+		case searchKindSongs:
+			title += " · 歌曲"
+		case searchKindPlaylists:
+			title += " · 歌单"
+		}
+	}
 
 	lines := m.contentLines(innerW, innerH)
 	body := placeLines(lines, innerW, innerH, !m.listPage() && !m.detail)
@@ -117,7 +134,11 @@ func (m Model) contentLines(innerW, innerH int) []string {
 	case m.detail:
 		return m.detailLines()
 	case m.listPage():
-		return m.listLines(innerW, innerH)
+		return m.pageTableLines(innerW, innerH)
+	case m.page == PageDaily:
+		return m.dailyStateLines()
+	case m.page == PageSearch:
+		return m.searchStateLines()
 	case m.page.Phase2():
 		return []string{
 			m.page.Title() + " 未开放",
@@ -130,23 +151,10 @@ func (m Model) contentLines(innerW, innerH int) []string {
 			"F5 扫码登录（协议接入前为壳层）",
 			"按 1–8 切页 · ? 帮助",
 		}
-	case m.page == PageSearch:
-		if m.searchQuery != "" {
-			return []string{
-				"搜索壳：" + m.searchQuery,
-				"结果待波 3 接入（本波不接网络）",
-				"按 / 重新输入 · 1–8 切页",
-			}
-		}
-		return []string{
-			"搜索页（壳层）",
-			"按 / 打开搜索窗 · Esc 关闭",
-			"本波只做弹窗壳与焦点，不接网络",
-		}
 	default:
 		return []string{
 			"「" + m.page.Title() + "」壳层",
-			"页面业务待波 3 接入",
+			"页面业务待后续代理接入",
 			"按 1–8 切页 · ? 帮助",
 		}
 	}
@@ -166,7 +174,7 @@ func (m Model) detailLines() []string {
 
 // listLines 画壳层占位列表，只渲染可视窗口；选中态 = 背景 + ▸（16 色可辨）。
 func (m Model) listLines(innerW, innerH int) []string {
-	count := m.page.listCount()
+	count := m.listCount()
 	st := m.contentState()
 	compact := m.layout.Compact()
 	rowH := m.rowHeight()
@@ -364,15 +372,60 @@ func (m Model) imageDisplay() string {
 	return m.imageProtocol
 }
 
+// modalButtonLabels 返回弹窗左右按钮文案与是否存在按钮行。
+func modalButtonLabels(mod Modal) ([2]string, bool) {
+	switch mod.Kind {
+	case ModalQuit:
+		return [2]string{"取消", "退出"}, true
+	case ModalSearch:
+		return [2]string{"搜索", "取消"}, true
+	case ModalLogin:
+		return [2]string{"去登录", "取消"}, true
+	}
+	return [2]string{}, false
+}
+
+// modalButtonRow 是按钮行在弹窗内部的行号（从顶边框下一行起）。
+func modalButtonRow(mod Modal) int {
+	if mod.Kind == ModalSearch {
+		return 3
+	}
+	return 2
+}
+
+// modalRect 与 overlayModal 使用同一套居中几何，供鼠标命中查表。
+func (m Model) modalRect(mod Modal) (x, y, w, h int) {
+	w = min(72, m.width-8)
+	if w < 24 {
+		w = min(24, m.width-2)
+	}
+	if w < 8 {
+		w = max(4, m.width-2)
+	}
+	lines := 5
+	switch mod.Kind {
+	case ModalQuit:
+		lines = 3
+	case ModalSearch:
+		lines = 5
+	case ModalLogin:
+		lines = 4
+	}
+	h = lines + 2
+	x = max(0, (m.width-w)/2)
+	y = max(0, (m.height-h)/2)
+	return x, y, w, h
+}
+
 // overlayModal 把弹窗壳居中覆盖在底图上；底图已含边框与样式。
 func (m Model) overlayModal(base string, mod Modal) string {
-	w := m.width
-	boxW := min(72, w-8)
+	x, y, _, _ := m.modalRect(mod)
+	boxW := min(72, m.width-8)
 	if boxW < 24 {
-		boxW = min(24, w-2)
+		boxW = min(24, m.width-2)
 	}
 	if boxW < 8 {
-		boxW = max(4, w-2)
+		boxW = max(4, m.width-2)
 	}
 	box := m.renderModalBox(mod, boxW)
 	boxW = lipgloss.Width(box)
@@ -380,8 +433,8 @@ func (m Model) overlayModal(base string, mod Modal) string {
 	if boxW <= 0 || boxH <= 0 {
 		return base
 	}
-	x := max(0, (w-boxW)/2)
-	y := max(0, (m.height-boxH)/2)
+	x = max(0, (m.width-boxW)/2)
+	y = max(0, (m.height-boxH)/2)
 
 	comp := lipgloss.NewCompositor(
 		lipgloss.NewLayer(base),
@@ -432,14 +485,41 @@ func (m Model) renderModalBox(mod Modal, w int) string {
 			buttonRow("搜索", "取消", mod.Focus == 1),
 			pad("Enter 提交 · Esc 关闭 · Tab 切换", m.stylesForBG(bg)),
 		}
+	case ModalLogin:
+		title = "需要登录"
+		lines = []string{
+			pad(mod.Text, textBG),
+			pad("", bg),
+			buttonRow("去登录", "取消", mod.Focus == 0),
+			pad("F5 扫码 · Esc 取消并留在当前页", m.stylesForBG(bg)),
+		}
 	default:
 		title = "快捷键"
-		lines = []string{
-			pad("1–8 切页    Tab 切换焦点", textBG),
-			pad("↑/↓ j/k 导航    i 沉浸页", textBG),
-			pad("Space 播放/暂停    q 退出确认", textBG),
-			pad("/ 搜索    图片协议 p", textBG),
-			pad("任意键关闭", m.stylesForBG(bg)),
+		switch m.page {
+		case PageDaily:
+			lines = []string{
+				pad("Enter 播放整单    c 收藏    a 下一首", textBG),
+				pad("g 歌手（未开放）  r 刷新    / 搜索", textBG),
+				pad("↑/↓ j/k 选择    PgUp/PgDn 翻页", textBG),
+				pad("1–8 切页    Tab 切换焦点    i 沉浸页", textBG),
+				pad("任意键关闭", m.stylesForBG(bg)),
+			}
+		case PageSearch:
+			lines = []string{
+				pad("Enter 播放选中歌曲    v 歌曲/歌单", textBG),
+				pad("c 收藏    a 下一首    / 重新搜索", textBG),
+				pad("r 重试上次搜索    ↑/↓ j/k 选择", textBG),
+				pad("1–8 切页    Tab 切换焦点    ? 帮助", textBG),
+				pad("任意键关闭", m.stylesForBG(bg)),
+			}
+		default:
+			lines = []string{
+				pad("1–8 切页    Tab 切换焦点", textBG),
+				pad("↑/↓ j/k 导航    i 沉浸页", textBG),
+				pad("Space 播放/暂停    q 退出确认", textBG),
+				pad("/ 搜索    图片协议 p", textBG),
+				pad("任意键关闭", m.stylesForBG(bg)),
+			}
 		}
 	}
 

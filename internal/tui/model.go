@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"fmt"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/rinnki-L/kgo-tui/internal/kugou"
 	"github.com/rinnki-L/kgo-tui/internal/player"
 	"github.com/rinnki-L/kgo-tui/internal/theme"
 )
@@ -74,6 +76,7 @@ const (
 	ModalQuit ModalKind = iota
 	ModalHelp
 	ModalSearch
+	ModalLogin
 )
 
 // Modal 是模态栈中的一项。搜索窗在壳层内维护输入缓冲与焦点。
@@ -111,6 +114,16 @@ func WithTheme(t theme.Theme) Option {
 	}
 }
 
+// WithAPI 注入在线数据层。未注入时页面显示未登录/不可用，不做假数据。
+func WithAPI(api kugou.MusicAPI) Option {
+	return func(m *Model) {
+		m.api = api
+		if api != nil {
+			m.daily.loading = true
+		}
+	}
+}
+
 // Model 是 Bubble Tea 的唯一 UI 状态持有者。
 type Model struct {
 	width, height int
@@ -131,6 +144,23 @@ type Model struct {
 
 	searchQuery   string
 	imageProtocol string
+
+	api     kugou.MusicAPI
+	auth    authState
+	quality kugou.Quality
+
+	daily    dailyState
+	dailyGen uint64
+
+	search    searchState
+	searchGen uint64
+
+	// 播放队列上下文：从列表/搜索起播时记录来源与顺序。
+	queue       []kugou.Song
+	queueIdx    int
+	queueSource string
+	playGen     uint64
+	nowPlaying  string // 正在播放曲目的 Hash，用于列表 ♪ 标记
 
 	// 双击判定：同一坐标、间隔 ≤420ms（docs/ui-ux.md §11）。
 	lastClickX, lastClickY int
@@ -154,6 +184,7 @@ func New(pb player.Playback, opts ...Option) Model {
 		focus:    FocusContent,
 		theme:    theme.Dark(),
 		playback: pb,
+		quality:  kugou.Quality320,
 		status:   "骨架就绪 · 按 1–8 切页 · ? 帮助 · q 退出",
 	}
 	m.styles = m.theme.Styles()
@@ -163,8 +194,13 @@ func New(pb player.Playback, opts ...Option) Model {
 	return m
 }
 
-// Init 不发起网络与磁盘 IO；骨架启动时也没有需要 tick 的播放。
-func (m Model) Init() tea.Cmd { return nil }
+// Init 只返回首个数据请求命令；不发起同步 IO，未注入 API 时无动作。
+func (m Model) Init() tea.Cmd {
+	if m.api == nil {
+		return nil
+	}
+	return dailyCmd(m.api, m.dailyGen)
+}
 
 // Page 返回当前页，供测试与外部观察。
 func (m Model) Page() Page { return m.page }
@@ -198,24 +234,9 @@ func (m *Model) setContentState(s contentState) {
 	m.contentStates[i] = s
 }
 
-// listCount 是壳层占位列表的条目数；0 表示该页不是列表页。
-// 波 3 接入真实页面数据后由页面模块替换。
-func (p Page) listCount() int {
-	switch p {
-	case PageDaily:
-		return 30
-	case PagePlaylists:
-		return 12
-	case PageQueue:
-		return 8
-	default:
-		return 0
-	}
-}
-
-// listPage 报告当前是否应把内容区画成可选列表。
+// listPage 报告当前是否应把内容区画成可选列表（有真实条目时）。
 func (m Model) listPage() bool {
-	return !m.detail && m.page.listCount() > 0
+	return !m.detail && m.listCount() > 0
 }
 
 // rowHeight 是紧凑模式（内容区 < 44 列）下的行高。
@@ -248,7 +269,7 @@ func (m Model) visibleItems(innerH int) int {
 // clampContent 让选中项落在合法范围，并把滚动窗口拉回可视区。
 func (m *Model) clampContent(innerH int) {
 	st := m.contentState()
-	count := m.page.listCount()
+	count := m.listCount()
 	if count <= 0 {
 		st.sel, st.scroll = 0, 0
 		m.setContentState(st)
@@ -329,7 +350,28 @@ func (m *Model) switchPage(p Page) {
 
 // setPageStatus 生成切换后的页面状态文案。
 func (m *Model) setPageStatus() {
-	if m.page.Phase2() {
+	switch {
+	case m.page == PageDaily:
+		if m.daily.loading && len(m.daily.songs) == 0 {
+			m.status = "正在加载每日推荐…"
+		} else if m.auth == authUnavailable {
+			m.status = "数据服务未接入 · 无法加载每日推荐 · 按 ? 查看键位"
+		} else if m.auth == authLoggedOut {
+			m.status = "需要登录后才能加载每日推荐 · F5 扫码 · 8 账号页"
+		} else if len(m.daily.songs) == 0 {
+			m.status = "暂无推荐歌曲 · 按 r 重新加载 · / 搜索"
+		} else {
+			m.status = fmt.Sprintf("每日推荐 · 共 %d 首 · Enter 播放 · c 收藏 · a 下一首", len(m.daily.songs))
+		}
+		return
+	case m.page == PageSearch:
+		if m.searchQuery == "" {
+			m.status = "搜索页 · 按 / 打开搜索窗 · v 切换歌曲/歌单"
+		} else {
+			m.status = m.searchStatus()
+		}
+		return
+	case m.page.Phase2():
 		m.status = m.page.Title() + " 未开放（phase 2）· 按 1–8 切页"
 		return
 	}

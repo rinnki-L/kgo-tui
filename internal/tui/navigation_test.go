@@ -46,13 +46,14 @@ func TestCompactModeBelowMinContent(t *testing.T) {
 }
 
 func TestBackStackRestoresSelectionAndScroll(t *testing.T) {
-	m := newSized(t, 80, 24)
+	m := newSized(t, 80, 15)
+	m, _ = press(t, m, keyPress('5', "5"))
 	for i := 0; i < 25; i++ {
 		m, _ = press(t, m, keyPress(tea.KeyDown, ""))
 	}
 	before := m.contentState()
-	if before.sel != 25 {
-		t.Fatalf("选中项 = %d, want 25", before.sel)
+	if before.sel != 11 {
+		t.Fatalf("选中项 = %d, want 11", before.sel)
 	}
 	if before.scroll == 0 {
 		t.Fatal("25 项应把滚动窗口推离顶部")
@@ -67,7 +68,7 @@ func TestBackStackRestoresSelectionAndScroll(t *testing.T) {
 	if m.detail || m.backDepth != 0 {
 		t.Fatalf("Esc 应弹栈，detail=%v depth=%d", m.detail, m.backDepth)
 	}
-	if m.Page() != PageDaily || m.Focus() != FocusContent {
+	if m.Page() != PagePlaylists || m.Focus() != FocusContent {
 		t.Fatalf("返回后 page=%v focus=%v", m.Page(), m.Focus())
 	}
 	after := m.contentState()
@@ -82,6 +83,7 @@ func TestDetailBackWithQAndBackspace(t *testing.T) {
 		keyPress(tea.KeyBackspace, ""),
 	} {
 		m := newSized(t, 120, 40)
+		m, _ = press(t, m, keyPress('5', "5"))
 		m, _ = press(t, m, keyPress(tea.KeyEnter, ""))
 		if !m.detail {
 			t.Fatal("enter 应打开详情")
@@ -98,11 +100,12 @@ func TestDetailBackWithQAndBackspace(t *testing.T) {
 
 func TestPageSelectionStatePersistsAcrossSwitch(t *testing.T) {
 	m := newSized(t, 80, 24)
+	m, _ = press(t, m, keyPress('5', "5"))
 	for i := 0; i < 5; i++ {
 		m, _ = press(t, m, keyPress(tea.KeyDown, ""))
 	}
-	m, _ = press(t, m, keyPress('5', "5"))
 	m, _ = press(t, m, keyPress('1', "1"))
+	m, _ = press(t, m, keyPress('5', "5"))
 	if got := m.contentState().sel; got != 5 {
 		t.Fatalf("切页返回后选中项 = %d, want 5", got)
 	}
@@ -126,6 +129,7 @@ func TestEscLayers(t *testing.T) {
 	}
 
 	// 3) 返回栈：Esc 弹栈。
+	m, _ = press(t, m, keyPress('5', "5"))
 	m, _ = press(t, m, keyPress(tea.KeyEnter, ""))
 	m, _ = press(t, m, keyPress(tea.KeyEsc, ""))
 	if m.detail || len(m.modals) != 0 {

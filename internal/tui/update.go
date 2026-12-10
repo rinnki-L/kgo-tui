@@ -31,6 +31,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 
+	case dailyMsg:
+		return m, m.onDailyMsg(msg)
+
+	case searchSongsMsg:
+		m.onSearchSongsMsg(msg)
+		return m, nil
+
+	case searchPlaylistsMsg:
+		m.onSearchPlaylistsMsg(msg)
+		return m, nil
+
+	case playResultMsg:
+		return m, m.onPlayResult(msg)
+
+	case favoriteMsg:
+		m.onFavoriteMsg(msg)
+		return m, nil
+
 	case mouseActionMsg:
 		return m.handleMouse(msg)
 	}
@@ -138,6 +156,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.setPageStatus()
 			return m, nil
 		}
+		switch m.page {
+		case PageDaily, PageSearch:
+			return m, m.playSelected()
+		}
 		m.openDetail()
 		return m, nil
 
@@ -158,7 +180,40 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "r":
-		m.status = "已刷新（壳层 · 页面数据待波 3 接入）"
+		switch m.page {
+		case PageDaily:
+			return m, m.reloadDaily()
+		case PageSearch:
+			return m, m.rerunSearch()
+		}
+		m.status = "已刷新（页面数据待后续代理接入）"
+		return m, nil
+	case "c":
+		if m.page == PageDaily || m.page == PageSearch {
+			return m, m.toggleFavorite()
+		}
+		m.status = "当前页没有可收藏的歌曲"
+		return m, nil
+	case "a":
+		if m.page == PageDaily || m.page == PageSearch {
+			m.insertNext()
+			return m, nil
+		}
+		m.status = "当前页没有可插入队列的歌曲"
+		return m, nil
+	case "g":
+		if m.page == PageDaily || m.page == PageSearch {
+			m.status = "歌手页未开放（phase 2）· 可用 / 搜索歌手名"
+			return m, nil
+		}
+		m.status = "歌手页未开放（phase 2）"
+		return m, nil
+	case "v":
+		if m.page == PageSearch {
+			m.toggleSearchKind()
+			return m, nil
+		}
+		m.status = "v 仅在搜索页切换歌曲/歌单"
 		return m, nil
 	case "n", "b":
 		m.status = "队列尚未接入（波 3）"
@@ -242,39 +297,58 @@ func (m Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case ModalSearch:
-		m.handleSearchKey(top, msg)
+		return m, m.handleSearchKey(top, msg)
+
+	case ModalLogin:
+		switch k {
+		case "esc", "q", "n", "N":
+			m.modals = m.modals[:len(m.modals)-1]
+			m.status = "已取消 · 停留在" + m.page.Title()
+		case "tab", "left", "right", "shift+tab":
+			top.Focus ^= 1
+		case "enter", "y", "Y":
+			if top.Focus == 1 {
+				m.modals = m.modals[:len(m.modals)-1]
+				m.status = "已取消 · 停留在" + m.page.Title()
+				break
+			}
+			m.modals = m.modals[:len(m.modals)-1]
+			m.switchPage(PageAccount)
+			m.focus = FocusContent
+			m.status = "扫码登录未接入（账号页归后续代理）· F5 扫码"
+		}
 	}
 	return m, nil
 }
 
-func (m *Model) handleSearchKey(top *Modal, msg tea.KeyPressMsg) {
+func (m *Model) handleSearchKey(top *Modal, msg tea.KeyPressMsg) tea.Cmd {
 	k := msg.String()
 	switch k {
 	case "esc":
 		m.modals = m.modals[:len(m.modals)-1]
-		return
+		return nil
 	case "tab":
 		top.Focus = (top.Focus + 1) % 3
-		return
+		return nil
 	case "shift+tab":
 		top.Focus = (top.Focus + 2) % 3
-		return
+		return nil
 	case "left":
 		if top.Focus == 0 && top.Cursor > 0 {
 			top.Cursor--
 		}
-		return
+		return nil
 	case "right":
 		if top.Focus == 0 && top.Cursor < len([]rune(top.Text)) {
 			top.Cursor++
 		}
-		return
+		return nil
 	case "home":
 		top.Cursor = 0
-		return
+		return nil
 	case "end":
 		top.Cursor = len([]rune(top.Text))
-		return
+		return nil
 	case "backspace":
 		if top.Focus == 0 {
 			runes := []rune(top.Text)
@@ -284,35 +358,25 @@ func (m *Model) handleSearchKey(top *Modal, msg tea.KeyPressMsg) {
 				top.Cursor--
 			}
 		}
-		return
+		return nil
 	case "ctrl+u":
 		top.Text, top.Cursor = "", 0
-		return
+		return nil
 	case "enter":
 		if top.Focus == 2 {
 			m.modals = m.modals[:len(m.modals)-1]
-			return
+			return nil
 		}
-		q := strings.TrimSpace(top.Text)
-		if q == "" {
-			m.status = "请输入搜索关键词"
-			return
-		}
-		m.searchQuery = q
-		m.modals = m.modals[:len(m.modals)-1]
-		m.switchPage(PageSearch)
-		m.focus = FocusContent
-		m.status = fmt.Sprintf("搜索壳已提交：%s（未接网络，波 3 接入）", q)
-		return
+		return m.submitSearchModal()
 	}
 
 	// 输入框聚焦时，可打印字符（含数字、q、?）都属于输入，不触发全局键。
 	if top.Focus != 0 {
-		return
+		return nil
 	}
 	key := msg.Key()
 	if key.Text == "" || key.Mod&(tea.ModCtrl|tea.ModAlt|tea.ModSuper) != 0 {
-		return
+		return nil
 	}
 	runes := []rune(top.Text)
 	ins := []rune(key.Text)
@@ -322,11 +386,15 @@ func (m *Model) handleSearchKey(top *Modal, msg tea.KeyPressMsg) {
 	next = append(next, runes[top.Cursor:]...)
 	top.Text = string(next)
 	top.Cursor += len(ins)
+	return nil
 }
 
 func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
-	// 模态打开时背景命中失效，只有右键关闭栈顶（docs/ui-ux.md §9/§11）。
+	// 模态打开时背景命中失效，只处理栈顶弹窗按钮与右键关闭。
 	if len(m.modals) > 0 {
+		if msg.button == tea.MouseLeft && msg.kind == hitModalButton {
+			return m, m.activateTopModal(msg.index)
+		}
 		if msg.button == tea.MouseRight {
 			m.modals = m.modals[:len(m.modals)-1]
 		}
@@ -387,6 +455,16 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 			m.setContentState(st)
 			m.clampContent(m.contentInnerHeight())
 			if m.isDoubleClick(msg.x, msg.y, msg.now) {
+				switch m.page {
+				case PageDaily:
+					return m, m.playSelected()
+				case PageSearch:
+					if m.search.kind == searchKindSongs {
+						return m, m.playSelected()
+					}
+					m.status = "歌单详情归下一代理 · 本波只展示歌单结果"
+					return m, nil
+				}
 				m.openDetail()
 			}
 		}
@@ -531,6 +609,57 @@ func (m *Model) cycleImageProtocol() {
 	m.status = "图片协议偏好：" + m.imageProtocol + "（下次启动生效）"
 }
 
+// submitSearchModal 从栈顶搜索弹窗提交；空关键词留在弹窗内。
+func (m *Model) submitSearchModal() tea.Cmd {
+	if len(m.modals) == 0 {
+		return nil
+	}
+	top := m.modals[len(m.modals)-1]
+	q := strings.TrimSpace(top.Text)
+	if q == "" {
+		m.status = "请输入搜索关键词"
+		return nil
+	}
+	m.searchQuery = q
+	m.modals = m.modals[:len(m.modals)-1]
+	m.switchPage(PageSearch)
+	m.focus = FocusContent
+	return m.submitSearch()
+}
+
+// activateTopModal 处理弹窗按钮（键盘 Enter 与鼠标左键共用同一套结果）。
+// button：0 左按钮，1 右按钮。
+func (m *Model) activateTopModal(button int) tea.Cmd {
+	if len(m.modals) == 0 {
+		return nil
+	}
+	mod := m.modals[len(m.modals)-1]
+	switch mod.Kind {
+	case ModalQuit:
+		m.modals = m.modals[:len(m.modals)-1]
+		if button == 1 {
+			return tea.Quit
+		}
+		m.status = "已取消退出"
+	case ModalSearch:
+		if button == 1 {
+			m.modals = m.modals[:len(m.modals)-1]
+			return nil
+		}
+		return m.submitSearchModal()
+	case ModalLogin:
+		m.modals = m.modals[:len(m.modals)-1]
+		if button == 0 {
+			m.switchPage(PageAccount)
+			m.focus = FocusContent
+			m.status = "扫码登录未接入（账号页归后续代理）· F5 扫码"
+		} else {
+			m.status = "已取消 · 停留在" + m.page.Title()
+		}
+	}
+	return nil
+}
+
 func newQuitModal() Modal {
 	// 破坏性操作默认焦点在「取消」（docs/ui-ux.md §7.6）。
 	return Modal{Kind: ModalQuit, Title: "退出 kgo-tui", Focus: 0}
@@ -542,6 +671,11 @@ func newHelpModal() Modal {
 
 func newSearchModal() Modal {
 	return Modal{Kind: ModalSearch, Title: "搜索"}
+}
+
+// newLoginModal 是未登录点播/收藏时的引导；取消后停在原页面并保留选中项。
+func newLoginModal(text string) Modal {
+	return Modal{Kind: ModalLogin, Title: "需要登录", Text: text, Focus: 0}
 }
 
 func (m *Model) pushModal(mod Modal) {
