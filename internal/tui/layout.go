@@ -4,12 +4,17 @@ package tui
 const (
 	NavWidth        = 22 // 导航固定宽度（含边框）
 	BottomHeight    = 4  // 底部播放栏固定 4 行（含边框）
-	MinContentCols  = 44 // 内容区硬下限（含边框）
+	MinContentCols  = 44 // 内容区硬下限（含边框），低于它进入紧凑模式
 	navBreakpoint   = 88
 	rightBreakpoint = 112
 	rightMinWidth   = 30
 	rightMaxWidth   = 42
 )
+
+// Compact 报告内容区是否低于硬下限、需要紧凑渲染（两行条目、隐藏表头）。
+func (l Layout) Compact() bool {
+	return l.ContentWidth < MinContentCols
+}
 
 // Layout 是一次窗口尺寸下的四区几何。
 type Layout struct {
@@ -65,6 +70,22 @@ func ComputeLayout(w, h int) Layout {
 		l.RightWidth = r
 	}
 	l.ContentWidth = w - l.NavWidth - l.RightWidth
+	if l.ContentWidth < 0 {
+		l.ContentWidth = 0
+	}
+	// 右栏不得把内容区挤到硬下限以下；宽度不足时优先收起右栏。
+	if l.RightVisible && l.ContentWidth < MinContentCols {
+		l = l.WithoutRight()
+	}
+	return l
+}
+
+// WithoutRight 收起右侧正在播放栏，把宽度归还内容区。
+// 私人 FM 在任何宽度都走这条路径（docs/ui-ux.md §2）。
+func (l Layout) WithoutRight() Layout {
+	l.RightVisible = false
+	l.RightWidth = 0
+	l.ContentWidth = l.Width - l.NavWidth
 	if l.ContentWidth < 0 {
 		l.ContentWidth = 0
 	}

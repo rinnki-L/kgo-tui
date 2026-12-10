@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -14,8 +16,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.layout = ComputeLayout(msg.Width, msg.Height)
+		m.recomputeLayout()
 		m.clampNav()
+		m.clampContent(m.contentInnerHeight())
 		return m, nil
 
 	case tickMsg:
@@ -27,35 +30,57 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
+
+	case mouseActionMsg:
+		return m.handleMouse(msg)
 	}
 	return m, nil
 }
 
+// 输入路由顺序：模态栈顶 > 输入框（含在模态内）> 沉浸页 > 全局键 > 数字切页 > 页面键。
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
 	if k == "ctrl+c" {
 		return m, tea.Quit
 	}
+
+	// 1) 模态栈只处理栈顶；页面键与数字切页全部失效。
 	if len(m.modals) > 0 {
-		return m.handleModalKey(k)
+		return m.handleModalKey(msg)
+	}
+
+	// 2) 沉浸播放页优先于全局键与数字切页。
+	if m.immersive {
+		return m.handleImmersiveKey(msg)
+	}
+
+	// 3) 返回栈：Esc / Backspace / q 调用同一套返回逻辑。
+	if (k == "esc" || k == "backspace" || k == "q") && m.backDepth > 0 {
+		m.popBack()
+		m.status = "已返回" + m.page.Title()
+		return m, nil
 	}
 
 	switch k {
 	case "q":
-		m.pushModal(Modal{Kind: ModalQuit, Title: "退出 kgo-tui"})
+		m.pushModal(newQuitModal())
+		return m, nil
+
 	case "?":
-		m.pushModal(Modal{Kind: ModalHelp, Title: "快捷键"})
+		m.pushModal(newHelpModal())
+		return m, nil
+
+	case "/":
+		m.pushModal(newSearchModal())
+		m.status = "搜索窗壳：Enter 提交 · Esc 关闭 · Tab 切换按钮"
+		return m, nil
+
 	case "esc":
-		if m.immersive {
-			m.immersive = false
-			m.status = "已退出沉浸播放页"
-			return m, m.ensureTick()
-		}
-		if m.focus == FocusNavigation {
+		if m.focus == FocusNavigation && m.layout.NavVisible {
 			m.focus = FocusContent
-		} else {
-			m.pushModal(Modal{Kind: ModalQuit, Title: "退出 kgo-tui"})
+			return m, nil
 		}
+		m.pushModal(newQuitModal())
 		return m, nil
 
 	case "tab":
@@ -72,93 +97,451 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "i":
-		m.immersive = !m.immersive
-		if m.immersive {
-			m.status = "沉浸播放页（骨架）"
-		} else {
-			m.status = "已退出沉浸播放页"
-		}
+		m.immersive = true
+		m.status = "沉浸播放页（壳层）· i / Esc / q 退出"
 		return m, m.ensureTick()
 
 	case "up", "k":
 		if m.focus == FocusNavigation {
 			m.navIdx--
 			m.clampNav()
+		} else {
+			m.moveContent(-1)
 		}
 		return m, nil
 	case "down", "j":
 		if m.focus == FocusNavigation {
 			m.navIdx++
 			m.clampNav()
-		}
-		return m, nil
-	case "enter":
-		if m.focus == FocusNavigation {
-			m.page = Page(m.navIdx + 1)
-			m.focus = FocusContent
-			m.setPageStatus()
+		} else {
+			m.moveContent(1)
 		}
 		return m, nil
 
-	case "space":
-		if m.playback != nil {
-			if m.playback.State().Status == player.StatusPlaying {
-				_ = m.playback.Pause()
-				m.status = "已暂停"
-			} else {
-				_ = m.playback.Play()
-				m.status = "开始播放（假数据）"
-			}
+	case "pgup":
+		m.moveContent(-12)
+		return m, nil
+	case "pgdown":
+		m.moveContent(12)
+		return m, nil
+	case "home":
+		m.moveContent(-1 << 20)
+		return m, nil
+	case "end":
+		m.moveContent(1 << 20)
+		return m, nil
+
+	case "enter":
+		if m.focus == FocusNavigation {
+			m.switchPage(Page(m.navIdx + 1))
+			m.focus = FocusContent
+			m.setPageStatus()
+			return m, nil
 		}
-		return m, m.ensureTick()
+		m.openDetail()
+		return m, nil
+
+	case "left", "h":
+		m.seek(-10 * time.Second)
+		return m, nil
+	case "right", "l":
+		m.seek(10 * time.Second)
+		return m, nil
+
+	case "space":
+		return m, m.togglePlay()
 	case "+", "=":
 		m.adjustVolume(0.05)
 		return m, nil
 	case "-", "_":
 		m.adjustVolume(-0.05)
 		return m, nil
+
 	case "r":
-		m.status = "已刷新（骨架）"
+		m.status = "已刷新（壳层 · 页面数据待波 3 接入）"
 		return m, nil
 	case "n", "b":
-		m.status = "队列尚未实现（骨架）"
+		m.status = "队列尚未接入（波 3）"
+		return m, nil
+	case "p":
+		m.cycleImageProtocol()
 		return m, nil
 	case "f5":
-		m.page = PageAccount
-		m.navIdx = int(PageAccount) - 1
+		m.switchPage(PageAccount)
 		m.focus = FocusContent
-		m.status = "扫码登录尚未接入（骨架）"
+		m.status = "扫码登录尚未接入（壳层）"
+		return m, nil
+	case "f6":
+		m.status = "短信登录暂未开放（phase 2）"
+		return m, nil
+	case "f9":
+		m.status = "未登录，无需退出（壳层）"
 		return m, nil
 	}
 
 	// 数字切页：1–8。
 	if len(k) == 1 && k >= "1" && k <= "8" {
-		m.page = Page(int(k[0] - '0'))
-		m.navIdx = int(m.page) - 1
+		m.switchPage(Page(int(k[0] - '0')))
 		m.focus = FocusContent
 		m.setPageStatus()
-		if m.immersive {
-			m.immersive = false
-		}
 	}
 	return m, nil
 }
 
-func (m Model) handleModalKey(k string) (tea.Model, tea.Cmd) {
-	top := m.modals[len(m.modals)-1]
+func (m Model) handleImmersiveKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	k := msg.String()
+	switch k {
+	case "i", "esc", "q", "backspace":
+		m.immersive = false
+		m.status = "已退出沉浸播放页"
+		return m, m.ensureTick()
+	case "space":
+		return m, m.togglePlay()
+	case "?":
+		m.pushModal(newHelpModal())
+		return m, nil
+	case "+", "=":
+		m.adjustVolume(0.05)
+		return m, nil
+	case "-", "_":
+		m.adjustVolume(-0.05)
+		return m, nil
+	}
+	// 沉浸页里数字键退出沉浸并切页（docs/ui-ux.md §9）。
+	if len(k) == 1 && k >= "1" && k <= "8" {
+		m.immersive = false
+		m.switchPage(Page(int(k[0] - '0')))
+		m.focus = FocusContent
+		m.setPageStatus()
+	}
+	return m, m.ensureTick()
+}
+
+func (m Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	top := &m.modals[len(m.modals)-1]
+	k := msg.String()
+
 	switch top.Kind {
+	case ModalHelp:
+		// 帮助弹窗任意键关闭，但不把这次按键继续派发。
+		m.modals = m.modals[:len(m.modals)-1]
+
 	case ModalQuit:
 		switch k {
-		case "y", "Y", "enter":
+		case "y", "Y":
 			return m, tea.Quit
 		case "n", "N", "esc", "q":
 			m.modals = m.modals[:len(m.modals)-1]
+		case "tab", "left", "right", "shift+tab":
+			top.Focus ^= 1
+		case "enter":
+			if top.Focus == 1 {
+				return m, tea.Quit
+			}
+			m.modals = m.modals[:len(m.modals)-1]
 		}
-	case ModalHelp:
-		// 帮助弹窗任意键关闭。
-		m.modals = m.modals[:len(m.modals)-1]
+
+	case ModalSearch:
+		m.handleSearchKey(top, msg)
 	}
 	return m, nil
+}
+
+func (m *Model) handleSearchKey(top *Modal, msg tea.KeyPressMsg) {
+	k := msg.String()
+	switch k {
+	case "esc":
+		m.modals = m.modals[:len(m.modals)-1]
+		return
+	case "tab":
+		top.Focus = (top.Focus + 1) % 3
+		return
+	case "shift+tab":
+		top.Focus = (top.Focus + 2) % 3
+		return
+	case "left":
+		if top.Focus == 0 && top.Cursor > 0 {
+			top.Cursor--
+		}
+		return
+	case "right":
+		if top.Focus == 0 && top.Cursor < len([]rune(top.Text)) {
+			top.Cursor++
+		}
+		return
+	case "home":
+		top.Cursor = 0
+		return
+	case "end":
+		top.Cursor = len([]rune(top.Text))
+		return
+	case "backspace":
+		if top.Focus == 0 {
+			runes := []rune(top.Text)
+			if top.Cursor > 0 {
+				runes = append(runes[:top.Cursor-1], runes[top.Cursor:]...)
+				top.Text = string(runes)
+				top.Cursor--
+			}
+		}
+		return
+	case "ctrl+u":
+		top.Text, top.Cursor = "", 0
+		return
+	case "enter":
+		if top.Focus == 2 {
+			m.modals = m.modals[:len(m.modals)-1]
+			return
+		}
+		q := strings.TrimSpace(top.Text)
+		if q == "" {
+			m.status = "请输入搜索关键词"
+			return
+		}
+		m.searchQuery = q
+		m.modals = m.modals[:len(m.modals)-1]
+		m.switchPage(PageSearch)
+		m.focus = FocusContent
+		m.status = fmt.Sprintf("搜索壳已提交：%s（未接网络，波 3 接入）", q)
+		return
+	}
+
+	// 输入框聚焦时，可打印字符（含数字、q、?）都属于输入，不触发全局键。
+	if top.Focus != 0 {
+		return
+	}
+	key := msg.Key()
+	if key.Text == "" || key.Mod&(tea.ModCtrl|tea.ModAlt|tea.ModSuper) != 0 {
+		return
+	}
+	runes := []rune(top.Text)
+	ins := []rune(key.Text)
+	next := make([]rune, 0, len(runes)+len(ins))
+	next = append(next, runes[:top.Cursor]...)
+	next = append(next, ins...)
+	next = append(next, runes[top.Cursor:]...)
+	top.Text = string(next)
+	top.Cursor += len(ins)
+}
+
+func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
+	// 模态打开时背景命中失效，只有右键关闭栈顶（docs/ui-ux.md §9/§11）。
+	if len(m.modals) > 0 {
+		if msg.button == tea.MouseRight {
+			m.modals = m.modals[:len(m.modals)-1]
+		}
+		return m, nil
+	}
+
+	// 沉浸页覆盖四区布局，只有右键退出走鼠标（§11）。
+	if m.immersive {
+		if msg.button == tea.MouseRight {
+			m.immersive = false
+			m.status = "已退出沉浸播放页"
+			return m, m.ensureTick()
+		}
+		return m, nil
+	}
+
+	switch msg.button {
+	case tea.MouseRight:
+		if m.popBack() {
+			m.status = "已返回" + m.page.Title()
+			return m, nil
+		}
+		return m, nil
+
+	case tea.MouseWheelUp, tea.MouseWheelDown:
+		dir := 1
+		if msg.button == tea.MouseWheelUp {
+			dir = -1
+		}
+		switch msg.kind {
+		case hitNavItem:
+			m.navIdx += dir
+			m.clampNav()
+		case hitContentItem:
+			m.moveContent(dir * 3)
+		case hitPlayPause, hitProgress, hitVolume, hitHelp:
+			m.adjustVolume(float64(dir) * 0.05)
+		case hitRightPane:
+			m.adjustVolume(float64(dir) * 0.05)
+		}
+		return m, nil
+	}
+
+	if msg.button != tea.MouseLeft {
+		return m, nil
+	}
+
+	switch msg.kind {
+	case hitNavItem:
+		m.switchPage(Page(msg.index + 1))
+		m.focus = FocusNavigation
+		m.setPageStatus()
+	case hitContentItem:
+		m.focus = FocusContent
+		if m.listPage() {
+			st := m.contentState()
+			st.sel = msg.index
+			m.setContentState(st)
+			m.clampContent(m.contentInnerHeight())
+			if m.isDoubleClick(msg.x, msg.y, msg.now) {
+				m.openDetail()
+			}
+		}
+	case hitRightPane:
+		if m.isDoubleClick(msg.x, msg.y, msg.now) {
+			m.immersive = true
+			m.status = "沉浸播放页（壳层）· i / Esc / q 退出"
+			return m, m.ensureTick()
+		}
+	case hitPlayPause:
+		return m, m.togglePlay()
+	case hitProgress:
+		if msg.w > 1 {
+			frac := float64(msg.x-msg.x0) / float64(msg.w-1)
+			if frac < 0 {
+				frac = 0
+			}
+			if frac > 1 {
+				frac = 1
+			}
+			st := playerState(m.playback)
+			m.seekTo(time.Duration(frac * float64(st.Duration)))
+		}
+	case hitVolume:
+		if msg.w > 0 {
+			frac := float64(msg.x-msg.x0) / float64(msg.w)
+			if frac < 0 {
+				frac = 0
+			}
+			if frac > 1 {
+				frac = 1
+			}
+			m.setVolume(frac)
+		}
+	case hitHelp:
+		m.pushModal(newHelpModal())
+	}
+	return m, nil
+}
+
+// isDoubleClick 报告本次点击是否与上一次同坐标且间隔 ≤420ms。
+func (m *Model) isDoubleClick(x, y int, now time.Time) bool {
+	double := x == m.lastClickX && y == m.lastClickY &&
+		!m.lastClickAt.IsZero() && now.Sub(m.lastClickAt) <= 420*time.Millisecond
+	m.lastClickX, m.lastClickY, m.lastClickAt = x, y, now
+	return double
+}
+
+func (m *Model) moveContent(delta int) {
+	if !m.listPage() {
+		return
+	}
+	st := m.contentState()
+	st.sel += delta
+	m.setContentState(st)
+	m.clampContent(m.contentInnerHeight())
+}
+
+func (m *Model) openDetail() {
+	if m.detail {
+		return
+	}
+	if !m.listPage() {
+		m.status = "当前页没有可打开的列表项 · 按 ? 查看键位"
+		return
+	}
+	m.pushBack()
+	st := m.contentState()
+	m.detail = true
+	m.focus = FocusContent
+	m.status = fmt.Sprintf("已打开「%s」第 %d 项详情壳 · Backspace / Esc / q 返回", m.page.Title(), st.sel+1)
+}
+
+func (m *Model) togglePlay() tea.Cmd {
+	if m.playback == nil {
+		m.status = "未装配播放器 · 按 1–8 切页"
+		return nil
+	}
+	if m.playback.State().Status == player.StatusPlaying {
+		_ = m.playback.Pause()
+		m.status = "已暂停 · Space 继续"
+	} else {
+		_ = m.playback.Play()
+		m.status = "开始播放（假数据）· Space 暂停"
+	}
+	return m.ensureTick()
+}
+
+func (m *Model) seek(d time.Duration) {
+	if m.playback == nil {
+		return
+	}
+	st := m.playback.State()
+	pos := st.Position + d
+	m.playback.Seek(pos)
+	m.status = "跳转到 " + fmtTime(pos)
+}
+
+func (m *Model) seekTo(pos time.Duration) {
+	if m.playback == nil {
+		return
+	}
+	_ = m.playback.Seek(pos)
+	m.status = "跳转到 " + fmtTime(pos)
+}
+
+func (m *Model) setVolume(v float64) {
+	if m.playback == nil {
+		return
+	}
+	if v < 0 {
+		v = 0
+	}
+	if v > 1 {
+		v = 1
+	}
+	m.playback.SetVolume(v)
+	m.status = fmt.Sprintf("音量 %.0f%%", v*100)
+}
+
+func (m *Model) adjustVolume(delta float64) {
+	if m.playback == nil {
+		return
+	}
+	m.setVolume(m.playback.State().Volume + delta)
+}
+
+var imageProtocols = []string{"自动", "Kitty", "iTerm2", "Sixel", "半块", "关闭"}
+
+func (m *Model) cycleImageProtocol() {
+	if m.imageProtocol == "" {
+		m.imageProtocol = "自动"
+	}
+	idx := 0
+	for i, p := range imageProtocols {
+		if p == m.imageProtocol {
+			idx = i
+			break
+		}
+	}
+	m.imageProtocol = imageProtocols[(idx+1)%len(imageProtocols)]
+	m.status = "图片协议偏好：" + m.imageProtocol + "（下次启动生效）"
+}
+
+func newQuitModal() Modal {
+	// 破坏性操作默认焦点在「取消」（docs/ui-ux.md §7.6）。
+	return Modal{Kind: ModalQuit, Title: "退出 kgo-tui", Focus: 0}
+}
+
+func newHelpModal() Modal {
+	return Modal{Kind: ModalHelp, Title: "快捷键"}
+}
+
+func newSearchModal() Modal {
+	return Modal{Kind: ModalSearch, Title: "搜索"}
 }
 
 func (m *Model) pushModal(mod Modal) {
@@ -175,28 +558,4 @@ func (m *Model) clampNav() {
 	if !m.layout.NavVisible {
 		m.focus = FocusContent
 	}
-}
-
-func (m *Model) setPageStatus() {
-	if m.page.Phase2() {
-		m.status = m.page.Title() + " 未开放（phase 2）"
-		return
-	}
-	m.status = "已切换到" + m.page.Title() + " · 页面业务待实现"
-}
-
-func (m *Model) adjustVolume(delta float64) {
-	if m.playback == nil {
-		return
-	}
-	st := m.playback.State()
-	v := st.Volume + delta
-	if v < 0 {
-		v = 0
-	}
-	if v > 1 {
-		v = 1
-	}
-	m.playback.SetVolume(v)
-	m.status = fmt.Sprintf("音量 %.0f%%", v*100)
 }

@@ -47,7 +47,9 @@ func TestGoldenFrames(t *testing.T) {
 		w, h int
 	}{
 		{"120x40", 120, 40},
+		{"80x24", 80, 24},
 		{"60x24", 60, 24},
+		{"40x15", 40, 15},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -76,7 +78,7 @@ func TestGoldenFrames(t *testing.T) {
 }
 
 func TestViewFitsWindow(t *testing.T) {
-	sizes := [][2]int{{120, 40}, {112, 30}, {88, 25}, {60, 24}, {44, 20}}
+	sizes := [][2]int{{120, 40}, {112, 30}, {88, 25}, {80, 24}, {60, 24}, {44, 20}, {40, 15}}
 	for _, size := range sizes {
 		w, h := size[0], size[1]
 		m := newSized(t, w, h)
@@ -203,9 +205,16 @@ func TestQuitConfirm(t *testing.T) {
 		t.Fatalf("n 应取消退出确认")
 	}
 	m, _ = press(t, m, keyPress('q', "q"))
-	_, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	// 破坏性操作默认焦点在「取消」：Enter 先取消，Tab 到「退出」后才退出。
+	m, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	if cmd != nil {
+		t.Fatal("退出确认默认焦点在取消，Enter 不应直接退出")
+	}
+	m, _ = press(t, m, keyPress('q', "q"))
+	m, _ = press(t, m, keyPress(tea.KeyTab, ""))
+	_, cmd = press(t, m, keyPress(tea.KeyEnter, ""))
 	if cmd == nil {
-		t.Fatal("退出确认里 Enter 应返回 tea.Quit")
+		t.Fatal("Tab 聚焦到「退出」后 Enter 应返回 tea.Quit")
 	}
 }
 

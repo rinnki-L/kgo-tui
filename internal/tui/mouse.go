@@ -1,0 +1,157 @@
+package tui
+
+import (
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/rinnki-L/kgo-tui/internal/player"
+)
+
+// hitKind 是统一命中表的区域类型；鼠标坐标从 0 开始（docs/ui-ux.md §11）。
+type hitKind int
+
+const (
+	hitNone hitKind = iota
+	hitNavItem
+	hitContentItem
+	hitRightPane
+	hitPlayPause
+	hitProgress
+	hitVolume
+	hitHelp
+)
+
+// hitRegion 是 View() 时生成的矩形命中区，鼠标消息到达时只查表。
+type hitRegion struct {
+	kind  hitKind
+	x0    int
+	y0    int
+	w, h  int
+	index int // 导航项/列表项索引
+}
+
+// hitTable 是上一帧的命中区集合。
+type hitTable []hitRegion
+
+// at 返回坐标命中的最上层区域。
+func (t hitTable) at(x, y int) (hitRegion, bool) {
+	for i := len(t) - 1; i >= 0; i-- {
+		r := t[i]
+		if x >= r.x0 && x < r.x0+r.w && y >= r.y0 && y < r.y0+r.h {
+			return r, true
+		}
+	}
+	return hitRegion{}, false
+}
+
+// mouseActionMsg 是 OnMouse 转交给 Update 的已命中动作。
+type mouseActionMsg struct {
+	kind   hitKind
+	index  int
+	x, y   int
+	x0, w  int
+	button tea.MouseButton
+	now    time.Time
+}
+
+// hitRegions 基于当前（上一帧）布局生成命中区。
+func (m Model) hitRegions() hitTable {
+	if m.width <= 0 || m.height <= 0 {
+		return nil
+	}
+	l := m.layout
+	var hits hitTable
+
+	// 导航项：面板内第 1 行起，每页一行。
+	if l.NavVisible {
+		innerH := max(0, l.TopHeight-2)
+		for i := 0; i < 8 && i < innerH; i++ {
+			hits = append(hits, hitRegion{kind: hitNavItem, x0: 0, y0: 1 + i, w: NavWidth, h: 1, index: i})
+		}
+	}
+
+	// 内容行：按可视窗口与滚动偏移映射到条目索引。
+	if l.ContentWidth > 0 && l.TopHeight > 2 && m.listPage() {
+		innerH := m.contentInnerHeight()
+		innerW := l.ContentWidth - 2
+		x := l.NavWidth + 1
+		st := m.contentState()
+		rowH := m.rowHeight()
+		top := 1
+		if !l.Compact() {
+			top++ // 表头
+		}
+		vis := m.visibleItems(innerH)
+		for i := 0; i < vis; i++ {
+			idx := st.scroll + i
+			if idx >= m.page.listCount() {
+				break
+			}
+			hits = append(hits, hitRegion{
+				kind: hitContentItem, x0: x, y0: top + i*rowH, w: innerW, h: rowH, index: idx,
+			})
+		}
+	}
+
+	// 右侧栏：单击不抢焦点，双击进沉浸页。
+	if l.RightVisible {
+		hits = append(hits, hitRegion{
+			kind: hitRightPane, x0: l.Width - l.RightWidth, y0: 0, w: l.RightWidth, h: l.TopHeight,
+		})
+	}
+
+	// 播放栏：播放/暂停、进度条、音量、帮助。
+	if l.BottomHeight >= 2 && l.Width >= 2 {
+		innerW := l.Width - 2
+		y0 := l.TopHeight
+		st := playerState(m.playback)
+		g := m.bottomGeom(innerW, st)
+
+		hits = append(hits, hitRegion{kind: hitPlayPause, x0: 0, y0: y0 + 1, w: 5, h: 1})
+		if g.hasBar {
+			hits = append(hits, hitRegion{
+				kind: hitProgress, x0: 1 + g.barX, y0: y0 + 1, w: g.barW, h: 1,
+			})
+		}
+		if g.hasVol {
+			hits = append(hits, hitRegion{
+				kind: hitVolume, x0: 1 + g.volX, y0: y0 + 1, w: g.volW, h: 1,
+			})
+		}
+		help := "? 帮助"
+		hits = append(hits, hitRegion{
+			kind: hitHelp, x0: innerW - width(help), y0: y0 + 2, w: width(help), h: 1,
+		})
+	}
+
+	return hits
+}
+
+// onMouse 把上一帧命中表封进 OnMouse 回调；命中后返回一条 Update 可处理的 Msg。
+func (m Model) onMouse(hits hitTable) func(tea.MouseMsg) tea.Cmd {
+	return func(msg tea.MouseMsg) tea.Cmd {
+		mm := msg.Mouse()
+		r, ok := hits.at(mm.X, mm.Y)
+		if !ok {
+			// 右键是分层返回/Esc 的等价物，不要求命中具体控件。
+			if mm.Button != tea.MouseRight {
+				return nil
+			}
+			r = hitRegion{kind: hitNone}
+		}
+		action := mouseActionMsg{
+			kind: r.kind, index: r.index,
+			x: mm.X, y: mm.Y, x0: r.x0, w: r.w,
+			button: mm.Button, now: time.Now(),
+		}
+		return func() tea.Msg { return action }
+	}
+}
+
+func playerState(pb player.Playback) player.PlayerState {
+	if pb == nil {
+		return player.PlayerState{Duration: 3*time.Minute + 45*time.Second, Volume: 0.6}
+	}
+	return pb.State()
+}

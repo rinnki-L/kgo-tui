@@ -13,7 +13,7 @@ import (
 )
 
 // View 返回 tea.View；AltScreen、MouseMode、WindowTitle 都作为 View 字段，
-// 每帧在这里设置。
+// 每帧在这里设置。命中区基于本帧布局生成，鼠标到达时由 OnMouse 查表。
 func (m Model) View() tea.View {
 	var content string
 	switch {
@@ -29,6 +29,17 @@ func (m Model) View() tea.View {
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = "kgo-tui"
+
+	if mod, ok := m.topModal(); ok {
+		if m.width > 0 && m.height > 0 {
+			v.SetContent(m.overlayModal(content, mod))
+		}
+	}
+
+	// 背景命中表每帧重建；右键即使没有命中区也要交给 Update 做分层返回。
+	if m.width > 0 && m.height > 0 {
+		v.OnMouse = m.onMouse(m.hitRegions())
+	}
 	return v
 }
 
@@ -50,7 +61,8 @@ func (m Model) renderLayout() string {
 		panels = append(panels, m.renderRight(l.TopHeight))
 	}
 	top := lipgloss.JoinHorizontal(lipgloss.Top, panels...)
-	return lipgloss.JoinVertical(lipgloss.Top, top, m.renderBottom())
+	body := lipgloss.JoinVertical(lipgloss.Top, top, m.renderBottom())
+	return fitScreen(body, l.Width, l.Height)
 }
 
 func (m Model) renderNav(h int) string {
@@ -90,19 +102,22 @@ func (m Model) renderContent(h int) string {
 	innerW := max(0, w-2)
 	innerH := max(0, h-2)
 
-	var body string
-	if mod, ok := m.topModal(); ok {
-		boxW := clampInt(w-6, 24, 68)
-		box := m.renderModal(mod, boxW)
-		body = fitLines(strings.Split(box, "\n"), innerW, innerH)
-	} else {
-		body = fitLines(m.pageLines(), innerW, innerH)
+	title := m.page.Title()
+	if m.detail {
+		title += " · 详情"
 	}
-	return m.panel(w, h, m.page.Title(), m.focus == FocusContent, body)
+
+	lines := m.contentLines(innerW, innerH)
+	body := placeLines(lines, innerW, innerH, !m.listPage() && !m.detail)
+	return m.panel(w, h, title, m.focus == FocusContent, body)
 }
 
-func (m Model) pageLines() []string {
+func (m Model) contentLines(innerW, innerH int) []string {
 	switch {
+	case m.detail:
+		return m.detailLines()
+	case m.listPage():
+		return m.listLines(innerW, innerH)
 	case m.page.Phase2():
 		return []string{
 			m.page.Title() + " 未开放",
@@ -112,16 +127,96 @@ func (m Model) pageLines() []string {
 	case m.page == PageAccount:
 		return []string{
 			"未登录",
-			"F5 扫码登录（协议接入前为骨架）",
+			"F5 扫码登录（协议接入前为壳层）",
 			"按 1–8 切页 · ? 帮助",
+		}
+	case m.page == PageSearch:
+		if m.searchQuery != "" {
+			return []string{
+				"搜索壳：" + m.searchQuery,
+				"结果待波 3 接入（本波不接网络）",
+				"按 / 重新输入 · 1–8 切页",
+			}
+		}
+		return []string{
+			"搜索页（壳层）",
+			"按 / 打开搜索窗 · Esc 关闭",
+			"本波只做弹窗壳与焦点，不接网络",
 		}
 	default:
 		return []string{
-			"「" + m.page.Title() + "」骨架",
-			"页面业务尚未实现",
+			"「" + m.page.Title() + "」壳层",
+			"页面业务待波 3 接入",
 			"按 1–8 切页 · ? 帮助",
 		}
 	}
+}
+
+func (m Model) detailLines() []string {
+	st := m.contentState()
+	return []string{
+		m.styles.AccentBold.Render("「" + m.page.Title() + "」详情壳"),
+		"",
+		m.styles.Text.Render(fmt.Sprintf("第 %d 项 · 占位条目", st.sel+1)),
+		m.styles.Muted.Render("页面数据待波 3 接入"),
+		"",
+		m.styles.Muted.Render("Backspace / Esc / q 返回列表"),
+	}
+}
+
+// listLines 画壳层占位列表，只渲染可视窗口；选中态 = 背景 + ▸（16 色可辨）。
+func (m Model) listLines(innerW, innerH int) []string {
+	count := m.page.listCount()
+	st := m.contentState()
+	compact := m.layout.Compact()
+	rowH := m.rowHeight()
+	vis := m.visibleItems(innerH)
+
+	var lines []string
+	if !compact {
+		header := "    #  条目                          壳层占位"
+		lines = append(lines, m.styles.Muted.Render(padRight(header, innerW)))
+	}
+	for i := 0; i < vis; i++ {
+		idx := st.scroll + i
+		if idx >= count {
+			break
+		}
+		marker := "  "
+		if idx == st.sel {
+			marker = "▸ "
+		}
+		title := fmt.Sprintf("%s%02d 占位条目 %02d · 壳层", marker, idx+1, idx+1)
+		if compact {
+			row := padRight(title, innerW)
+			if idx == st.sel {
+				row = m.styles.Selection.Render(row)
+			} else {
+				row = m.styles.Text.Render(row)
+			}
+			lines = append(lines, row)
+			sub := padRight("      说明占位 · 波 3 接入", innerW)
+			if idx == st.sel {
+				sub = m.styles.Selection.Render(sub)
+			} else {
+				sub = m.styles.Muted.Render(sub)
+			}
+			lines = append(lines, sub)
+			continue
+		}
+		row := padRight(title, innerW)
+		if idx == st.sel {
+			row = m.styles.Selection.Render(row)
+		} else {
+			row = m.styles.Text.Render(row)
+		}
+		lines = append(lines, row)
+	}
+	if len(lines) == 0 {
+		lines = append(lines, m.styles.Muted.Render("暂无条目 · 按 1–8 切页"))
+	}
+	_ = rowH
+	return lines
 }
 
 func (m Model) renderRight(h int) string {
@@ -129,10 +224,7 @@ func (m Model) renderRight(h int) string {
 	innerW := max(0, w-2)
 	innerH := max(0, h-2)
 
-	st := player.PlayerState{}
-	if m.playback != nil {
-		st = m.playback.State()
-	}
+	st := playerState(m.playback)
 
 	state := "未在播放"
 	hint := "按 Space 开始假播放"
@@ -154,8 +246,10 @@ func (m Model) renderRight(h int) string {
 		"",
 		m.styles.Muted.Render("歌词"),
 		m.styles.Faint.Render("暂无歌词"),
+		"",
+		m.styles.Faint.Render("双击右侧栏进入沉浸页"),
 	}
-	return m.panel(w, h, "正在播放", false, fitLines(lines, innerW, innerH))
+	return m.panel(w, h, "正在播放", false, placeLines(lines, innerW, innerH, true))
 }
 
 func (m Model) renderBottom() string {
@@ -171,48 +265,14 @@ func (m Model) renderBottom() string {
 }
 
 func (m Model) bottomLines(innerW int) []string {
-	st := player.PlayerState{Duration: 3*time.Minute + 45*time.Second, Volume: 0.6}
-	if m.playback != nil {
-		st = m.playback.State()
-	}
-	icon := "⏹"
-	switch st.Status {
-	case player.StatusPlaying:
-		icon = "▶"
-	case player.StatusPaused:
-		icon = "⏸"
-	case player.StatusLoading, player.StatusStalled:
-		icon = "◌"
-	}
-	name := "未在播放"
-	if st.Status != player.StatusIdle {
-		name = "当前曲目（假数据）"
-	}
-	left := " " + icon + " " + name
-	pos := fmtTime(st.Position)
-	dur := fmtTime(st.Duration)
+	st := playerState(m.playback)
+	line1, _ := m.bottomLine1(innerW, st)
 
-	line1 := left
-	if innerW >= 50 {
-		barW := innerW - lipgloss.Width(line1) - lipgloss.Width(pos) - lipgloss.Width(dur) - 4
-		if barW >= 12 {
-			line1 += " " + pos + " " + progressBar(barW, st.Position, st.Duration) + " " + dur
-		} else {
-			line1 += " " + pos + " / " + dur
-		}
-	} else {
-		line1 += " " + pos + " / " + dur
-	}
-	if innerW >= 70 {
-		info := fmt.Sprintf("   音量 %.0f%%   %s", st.Volume*100, "320K")
-		if lipgloss.Width(line1)+lipgloss.Width(info) <= innerW {
-			line1 += info
-		}
-	}
-	line1 = padRight(line1, innerW)
-
-	right := "图片: 自动  ? 帮助"
+	right := "图片: " + m.imageDisplay() + " (p)  ? 帮助"
 	left2 := st.Status.String() + " · " + m.status
+	if st.Status == player.StatusIdle {
+		left2 = "未在播放 · 按 Space 播放（假数据） · " + m.status
+	}
 	gap := innerW - lipgloss.Width(left2) - lipgloss.Width(right) - 2
 	if gap < 1 {
 		avail := innerW - lipgloss.Width(right) - 3
@@ -232,26 +292,200 @@ func (m Model) bottomLines(innerW int) []string {
 	return []string{line1, line2}
 }
 
-func (m Model) renderModal(mod Modal, w int) string {
+// bottomGeom 是播放栏第 1 行的可点击几何，渲染与命中共用。
+type bottomGeom struct {
+	barX, barW int
+	hasBar     bool
+	volX, volW int
+	hasVol     bool
+}
+
+func (m Model) bottomGeom(innerW int, st player.PlayerState) bottomGeom {
+	_, g := m.bottomLine1(innerW, st)
+	return g
+}
+
+func (m Model) bottomLine1(innerW int, st player.PlayerState) (string, bottomGeom) {
+	var g bottomGeom
+
+	icon := "⏹"
+	switch st.Status {
+	case player.StatusPlaying:
+		icon = "▶"
+	case player.StatusPaused:
+		icon = "⏸"
+	case player.StatusLoading, player.StatusStalled:
+		icon = "◌"
+	}
+	name := "未在播放"
+	if st.Status != player.StatusIdle {
+		name = "示例曲目（假数据）"
+	}
+	left := " " + icon + " " + name
+	pos := fmtTime(st.Position)
+	dur := fmtTime(st.Duration)
+
+	volLabel := fmt.Sprintf("音量 %.0f%%", st.Volume*100)
+	volInfo := "    " + volLabel + "   " + "320K"
+	showVolInfo := innerW >= 70
+	volReserve := 0
+	if showVolInfo {
+		volReserve = lipgloss.Width(volInfo)
+	}
+
+	line := left
+	if innerW >= 50 {
+		barW := innerW - lipgloss.Width(left) - lipgloss.Width(pos) - lipgloss.Width(dur) - 4 - volReserve
+		if barW >= 12 {
+			bar := progressBar(barW, st.Position, st.Duration)
+			g.hasBar = true
+			g.barX = lipgloss.Width(left) + 1 + lipgloss.Width(pos) + 1
+			g.barW = barW
+			line += " " + pos + " " + bar + " " + dur
+		} else {
+			line += " " + pos + " / " + dur
+		}
+	} else {
+		line += " " + pos + " / " + dur
+	}
+	if showVolInfo && lipgloss.Width(line)+volReserve <= innerW {
+		g.hasVol = true
+		g.volX = lipgloss.Width(line) + 4
+		g.volW = lipgloss.Width(volLabel)
+		line += volInfo
+	}
+	return padRight(line, innerW), g
+}
+
+func (m Model) imageDisplay() string {
+	if m.imageProtocol == "" {
+		return "自动"
+	}
+	return m.imageProtocol
+}
+
+// overlayModal 把弹窗壳居中覆盖在底图上；底图已含边框与样式。
+func (m Model) overlayModal(base string, mod Modal) string {
+	w := m.width
+	boxW := min(72, w-8)
+	if boxW < 24 {
+		boxW = min(24, w-2)
+	}
+	if boxW < 8 {
+		boxW = max(4, w-2)
+	}
+	box := m.renderModalBox(mod, boxW)
+	boxW = lipgloss.Width(box)
+	boxH := lipgloss.Height(box)
+	if boxW <= 0 || boxH <= 0 {
+		return base
+	}
+	x := max(0, (w-boxW)/2)
+	y := max(0, (m.height-boxH)/2)
+
+	comp := lipgloss.NewCompositor(
+		lipgloss.NewLayer(base),
+		lipgloss.NewLayer(box).X(x).Y(y).Z(1),
+	)
+	return comp.Render()
+}
+
+func (m Model) renderModalBox(mod Modal, w int) string {
+	innerW := max(1, w-2)
+	bg := lipgloss.NewStyle().Background(m.theme.Panel)
+	textBG := bg.Foreground(m.theme.Text)
+	accentBG := bg.Foreground(m.theme.Accent).Bold(true)
+	borderBG := bg.Foreground(m.theme.Border)
+	selBG := lipgloss.NewStyle().Background(m.theme.Selection).Foreground(m.theme.Text).Bold(true)
+
+	pad := func(s string, style lipgloss.Style) string {
+		return style.Render(padRight(s, innerW))
+	}
+	button := func(label string, focused bool) string {
+		if focused {
+			return selBG.Render("▸ " + label)
+		}
+		return bg.Render("  " + label)
+	}
+	buttonRow := func(left, right string, focusLeft bool) string {
+		l := button(left, focusLeft)
+		r := button(right, !focusLeft)
+		return pad(l+"   "+r, bg)
+	}
+
 	var title string
 	var lines []string
 	switch mod.Kind {
 	case ModalQuit:
 		title = "退出确认"
 		lines = []string{
-			"确定退出 kgo-tui？",
-			"y / Enter 退出    n / Esc 取消",
+			pad("确定退出 kgo-tui？", textBG),
+			pad("", bg),
+			buttonRow("取消", "退出", mod.Focus == 0),
+		}
+	case ModalSearch:
+		title = "搜索"
+		lines = []string{
+			pad("搜索关键词", accentBG),
+			m.searchInputLine(mod, innerW),
+			pad("", bg),
+			buttonRow("搜索", "取消", mod.Focus == 1),
+			pad("Enter 提交 · Esc 关闭 · Tab 切换", m.stylesForBG(bg)),
 		}
 	default:
 		title = "快捷键"
 		lines = []string{
-			"1–8 切页    Tab 切换焦点",
-			"↑/↓ j/k 导航    i 沉浸页",
-			"Space 播放/暂停    q 退出",
+			pad("1–8 切页    Tab 切换焦点", textBG),
+			pad("↑/↓ j/k 导航    i 沉浸页", textBG),
+			pad("Space 播放/暂停    q 退出确认", textBG),
+			pad("/ 搜索    图片协议 p", textBG),
+			pad("任意键关闭", m.stylesForBG(bg)),
 		}
 	}
-	body := fitLines(lines, max(0, w-2), 3)
-	return m.panel(w, 5, title, true, body)
+
+	h := len(lines) + 2
+	out := make([]string, 0, h)
+	out = append(out, m.modalTopBorder(borderBG, accentBG, innerW, title))
+	for _, line := range lines {
+		out = append(out, borderBG.Render("│")+line+borderBG.Render("│"))
+	}
+	out = append(out, borderBG.Render("╰")+borderBG.Render(strings.Repeat("─", innerW))+borderBG.Render("╯"))
+	return strings.Join(out, "\n")
+}
+
+func (m Model) stylesForBG(bg lipgloss.Style) lipgloss.Style {
+	return bg.Foreground(m.theme.Muted)
+}
+
+func (m Model) searchInputLine(mod Modal, innerW int) string {
+	fieldW := max(1, innerW-4)
+	bg := lipgloss.NewStyle().Background(m.theme.Input)
+	if mod.Focus == 0 {
+		bg = lipgloss.NewStyle().Background(m.theme.InputFocus)
+	}
+	runes := []rune(mod.Text)
+	cur := mod.Cursor
+	if cur < 0 {
+		cur = 0
+	}
+	if cur > len(runes) {
+		cur = len(runes)
+	}
+	before := string(runes[:cur])
+	after := string(runes[cur:])
+	content := before + "▌" + after
+	content = truncateLeftText(content, fieldW)
+	return bg.Render(" ") + bg.Foreground(m.theme.Text).Render(padRight(content, fieldW)) + bg.Render(" ")
+}
+
+func (m Model) modalTopBorder(border, titleStyle lipgloss.Style, innerW int, title string) string {
+	tw := lipgloss.Width(title)
+	if title == "" || innerW < tw+3 {
+		return border.Render("╭") + border.Render(strings.Repeat("─", innerW)) + border.Render("╮")
+	}
+	fill := innerW - 3 - tw
+	return border.Render("╭") + border.Render("─") + " " + titleStyle.Render(title) + " " +
+		border.Render(strings.Repeat("─", fill)) + border.Render("╮")
 }
 
 func (m Model) renderImmersive() string {
@@ -259,18 +493,15 @@ func (m Model) renderImmersive() string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
-	st := player.PlayerState{}
-	if m.playback != nil {
-		st = m.playback.State()
-	}
+	st := playerState(m.playback)
 	barW := clampInt(w/2, 12, 40)
 	lines := []string{
 		m.styles.AccentBold.Render("沉浸播放页"),
-		m.styles.Bold.Render("当前曲目（假数据）"),
+		m.styles.Bold.Render("示例曲目（假数据）"),
 		m.styles.Muted.Render("示例歌手 · 示例专辑"),
 		"",
 		"",
-		"♪ 暂无歌词（骨架）",
+		"♪ 暂无歌词（壳层）",
 		"",
 		"",
 		fmtTime(st.Position) + " " + progressBar(barW, st.Position, st.Duration) + " " + fmtTime(st.Duration),
@@ -278,7 +509,7 @@ func (m Model) renderImmersive() string {
 		"",
 		m.styles.Muted.Render("i / Esc / q 退出    Space 播放/暂停    ? 帮助"),
 	}
-	return fitLines(lines, w, h)
+	return fitScreen(placeLines(lines, w, h, true), w, h)
 }
 
 // ---- 渲染工具 ----
@@ -392,15 +623,18 @@ func truncateText(s string, width int) string {
 	return ansi.Truncate(s, width, "…")
 }
 
-// fitLines 把若干行放进固定宽高区域：水平、垂直居中，返回恰好 h 行、每行 w 列的文本。
-func fitLines(lines []string, w, h int) string {
+// placeLines 把若干行放进固定宽高区域，返回恰好 h 行、每行 w 列的文本。
+func placeLines(lines []string, w, h int, center bool) string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
 	out := make([]string, 0, h)
-	top := (h - len(lines)) / 2
-	if top < 0 {
-		top = 0
+	top := 0
+	if center {
+		top = (h - len(lines)) / 2
+		if top < 0 {
+			top = 0
+		}
 	}
 	for i := 0; i < top; i++ {
 		out = append(out, strings.Repeat(" ", w))
@@ -409,12 +643,21 @@ func fitLines(lines []string, w, h int) string {
 		if len(out) >= h {
 			break
 		}
-		out = append(out, centerText(line, w))
+		if center {
+			out = append(out, centerText(line, w))
+		} else {
+			out = append(out, padRight(line, w))
+		}
 	}
 	for len(out) < h {
 		out = append(out, strings.Repeat(" ", w))
 	}
 	return strings.Join(out, "\n")
+}
+
+// fitLines 保留旧名，等同于居中放置。
+func fitLines(lines []string, w, h int) string {
+	return placeLines(lines, w, h, true)
 }
 
 func centerText(s string, w int) string {
@@ -426,6 +669,33 @@ func centerText(s string, w int) string {
 	return strings.Repeat(" ", left) + s + strings.Repeat(" ", w-sw-left)
 }
 
+func truncateLeftText(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= width {
+		return s
+	}
+	return ansi.TruncateLeft(s, lipgloss.Width(s)-width, "…")
+}
+
+// fitScreen 保证整屏恰好 width×height，供布局快照与命中坐标使用。
+func fitScreen(s string, w, h int) string {
+	if w <= 0 || h <= 0 {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	out := make([]string, 0, h)
+	for i := 0; i < h; i++ {
+		if i < len(lines) {
+			out = append(out, padRight(lines[i], w))
+		} else {
+			out = append(out, strings.Repeat(" ", w))
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 func clampInt(v, lo, hi int) int {
 	if v < lo {
 		return lo
@@ -435,3 +705,5 @@ func clampInt(v, lo, hi int) int {
 	}
 	return v
 }
+
+func width(s string) int { return lipgloss.Width(s) }
