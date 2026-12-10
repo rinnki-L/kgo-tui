@@ -15,6 +15,15 @@ type accountAPI struct {
 
 var _ kugou.MusicAPI = (*accountAPI)(nil)
 
+// smsLoginAPI 是短信登录的最小能力集合。MusicAPI 已包含这两个方法，
+// 这里再声明一份窄接口，供后续账号页按需断言，不必依赖整个 MusicAPI。
+type smsLoginAPI interface {
+	SMSCode(ctx context.Context, phone string) error
+	LoginSMS(ctx context.Context, phone, code string) (kugou.LoginState, error)
+}
+
+var _ smsLoginAPI = (*accountAPI)(nil)
+
 func (a *accountAPI) Search(ctx context.Context, keyword string, page int) ([]kugou.Song, bool, error) {
 	return a.client.Search(ctx, keyword, page)
 }

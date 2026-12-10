@@ -177,7 +177,8 @@ func assemble(paths config.Paths, settings config.Settings, deps assembleDeps) *
 	cfg.WebSalt, webSaltOrigin = resolveSalt(deps.Getenv(envWebSalt), buildWebSalt, kugou.DefaultWebSalt)
 	cfg.SignKeySalt, signKeySaltOrigin = resolveSalt(deps.Getenv(envSignKeySalt), buildSignKeySalt, kugou.DefaultSignKeySalt)
 
-	acct, err := deps.NewAccount(cfg, paths.SessionFile)
+	sessionPath, sessionSource := a.resolveSessionPath()
+	acct, err := deps.NewAccount(cfg, sessionPath)
 	if err != nil {
 		a.warn("构造登录客户端失败，数据层不可用: %v", err)
 	} else {
@@ -202,11 +203,13 @@ func assemble(paths config.Paths, settings config.Settings, deps assembleDeps) *
 		a.warn("无音频设备，使用静默播放: %v", a.AudioErr)
 	}
 	a.restoreVolume()
+	a.restoreEqualizer()
 
 	a.Logger.logf(
 		"启动: 数据层=%t 已登录=%t 音频回退=%t 并发=%d 主题=%s",
 		a.API != nil, a.Authenticated, a.AudioFallback, settings.HTTPConcurrency, settings.Theme,
 	)
+	a.Logger.logf("会话来源: %s", sessionSource)
 	a.Logger.logf(
 		"签名盐来源: android=%s web=%s signKey=%s",
 		signSaltOrigin, webSaltOrigin, signKeySaltOrigin,
@@ -219,6 +222,45 @@ func pickMode(settings config.Settings, deps assembleDeps) theme.Mode {
 		return m
 	}
 	return deps.DetectMode(deps.Getenv)
+}
+
+// resolveSessionPath 选择启动时交给 Account 加载的会话文件。
+// 优先 readonly 地使用多账号存储的激活会话；accounts.json 缺失、损坏、
+// 没有激活账号或激活账号的会话无效时，回退到旧版单账号 session.json。
+// 这里只读不写：迁移与旧文件镜像仍由 config.AccountStore 的 Save/Switch 完成。
+// 失败只记脱敏警告（错误只含路径或解析位置），随后按未登录启动。
+func (a *app) resolveSessionPath() (string, string) {
+	const legacySource = "旧会话"
+	legacy := a.Paths.SessionFile
+	if a.Paths.AccountsDir == "" || a.Paths.AccountsFile == "" {
+		return legacy, legacySource
+	}
+	if _, err := os.Stat(a.Paths.AccountsFile); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			a.warn("检查账号列表失败，回退旧会话: %v", err)
+		}
+		return legacy, legacySource
+	}
+
+	store := a.Paths.AccountStore()
+	item, ok, err := store.Active()
+	switch {
+	case err != nil:
+		a.warn("读取账号列表失败，回退旧会话: %v", err)
+		return legacy, legacySource
+	case !ok:
+		a.warn("账号列表没有有效的激活账号，回退旧会话")
+		return legacy, legacySource
+	}
+	if _, ok, err := store.LoadAccountSession(item.UserID); err != nil {
+		a.warn("读取激活账号会话失败，回退旧会话: %v", err)
+		return legacy, legacySource
+	} else if !ok {
+		a.warn("激活账号的会话缺失，回退旧会话")
+		return legacy, legacySource
+	}
+	// 路径约定与 config.AccountStore.sessionPath 保持一致。
+	return filepath.Join(a.Paths.AccountsDir, "session-"+item.UserID+".json"), "账号"
 }
 
 func buildPlayback(deps assembleDeps) (player.Playback, bool, error) {
@@ -247,6 +289,21 @@ func (a *app) restoreVolume() {
 	if a.Playback != nil {
 		a.Playback.SetVolume(float64(a.Volume) / 100)
 	}
+}
+
+// restoreEqualizer 把设置的 10 段增益注入播放引擎。Fake（无音频设备时的静默
+// 回退）没有 SetEqualizer，用可选接口安全跳过；注入失败不影响启动。
+func (a *app) restoreEqualizer() {
+	if a.Playback == nil || len(a.Settings.Equalizer) == 0 {
+		return
+	}
+	eq, ok := a.Playback.(interface{ SetEqualizer([]float64) })
+	if !ok {
+		a.trace("skip-equalizer")
+		return
+	}
+	eq.SetEqualizer(a.Settings.Equalizer)
+	a.trace("apply-equalizer")
 }
 
 // warn 记录一条降级/异常说明：进 Warnings 供测试与日志，同时写日志。

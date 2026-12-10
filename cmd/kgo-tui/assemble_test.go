@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -59,6 +61,8 @@ func testPaths(t *testing.T) config.Paths {
 		LogDir:       filepath.Join(root, "data", "logs"),
 		SettingsFile: filepath.Join(root, "config", "config.json"),
 		SessionFile:  filepath.Join(root, "config", "session.json"),
+		AccountsDir:  filepath.Join(root, "config", "accounts"),
+		AccountsFile: filepath.Join(root, "config", "accounts", "accounts.json"),
 	}
 }
 
@@ -392,9 +396,208 @@ func TestAssembleSaltOverrideChainAndSourceLogging(t *testing.T) {
 	}
 }
 
+func TestAssemblePrefersActiveAccountSession(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	store := paths.AccountStore()
+	if err := store.Save(config.Session{Token: "token-abc", UserID: "7", Nickname: "账号七"}); err != nil {
+		t.Fatal(err)
+	}
+	// 旧 session.json 指向另一个账号，验证启动优先使用多账号存储的激活会话。
+	if err := config.SaveSession(paths.SessionFile, config.Session{Token: "legacy-token", UserID: "9", Nickname: "旧账号"}); err != nil {
+		t.Fatal(err)
+	}
+	lg := &testLogger{}
+
+	app := assemble(paths, config.DefaultSettings(), testDeps(lg))
+	defer app.Close()
+
+	if !app.Authenticated {
+		t.Fatal("激活账号会话有效时应标记为已登录")
+	}
+	got, ok := app.Account.Session()
+	if !ok || got.UserID != "7" || got.Nickname != "账号七" {
+		t.Fatalf("未采用激活账号会话: %+v ok=%v", got, ok)
+	}
+	if !lg.has("会话来源: 账号") {
+		t.Fatalf("缺少账号会话来源日志: %v", lg.lines)
+	}
+	if _, err := os.Stat(filepath.Join(paths.AccountsDir, "session-7.json")); err != nil {
+		t.Fatalf("激活账号会话文件不存在: %v", err)
+	}
+}
+
+func TestAssembleWithoutAccountsFallsBackToLegacySession(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveSession(paths.SessionFile, config.Session{Token: "token-abc", UserID: "9", Nickname: "旧账号"}); err != nil {
+		t.Fatal(err)
+	}
+	lg := &testLogger{}
+
+	app := assemble(paths, config.DefaultSettings(), testDeps(lg))
+	defer app.Close()
+
+	if !app.Authenticated {
+		t.Fatal("只有旧会话时应回退并标记为已登录")
+	}
+	got, ok := app.Account.Session()
+	if !ok || got.UserID != "9" {
+		t.Fatalf("未回退旧会话: %+v ok=%v", got, ok)
+	}
+	if !lg.has("会话来源: 旧会话") {
+		t.Fatalf("缺少旧会话来源日志: %v", lg.lines)
+	}
+	if _, err := os.Stat(paths.AccountsFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("启动不应触发生成 accounts.json: %v", err)
+	}
+}
+
+func TestAssembleAccountCorruptionFallsBackToLegacySession(t *testing.T) {
+	t.Run("账号列表损坏", func(t *testing.T) {
+		paths := testPaths(t)
+		if err := paths.EnsureDirs(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(paths.AccountsFile, []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.SaveSession(paths.SessionFile, config.Session{Token: "token-abc", UserID: "9"}); err != nil {
+			t.Fatal(err)
+		}
+		lg := &testLogger{}
+		app := assemble(paths, config.DefaultSettings(), testDeps(lg))
+		defer app.Close()
+
+		if !app.Authenticated {
+			t.Fatal("账号列表损坏时应回退旧会话并保持登录")
+		}
+		if got, ok := app.Account.Session(); !ok || got.UserID != "9" {
+			t.Fatalf("未回退旧会话: %+v ok=%v", got, ok)
+		}
+		if !lg.has("读取账号列表失败，回退旧会话") {
+			t.Fatalf("缺少账号列表损坏日志: %v", lg.lines)
+		}
+		// 损坏的账号列表不能被启动流程覆盖。
+		data, err := os.ReadFile(paths.AccountsFile)
+		if err != nil || string(data) != "{not json" {
+			t.Fatalf("账号列表被改动: %q err=%v", data, err)
+		}
+	})
+
+	t.Run("激活账号会话损坏", func(t *testing.T) {
+		paths := testPaths(t)
+		if err := paths.EnsureDirs(); err != nil {
+			t.Fatal(err)
+		}
+		store := paths.AccountStore()
+		if err := store.Save(config.Session{Token: "token-abc", UserID: "7"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.SaveSession(paths.SessionFile, config.Session{Token: "token-abc", UserID: "9"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.AccountsDir, "session-7.json"), []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lg := &testLogger{}
+		app := assemble(paths, config.DefaultSettings(), testDeps(lg))
+		defer app.Close()
+
+		if !app.Authenticated {
+			t.Fatal("激活账号会话损坏时应回退旧会话并保持登录")
+		}
+		if got, ok := app.Account.Session(); !ok || got.UserID != "9" {
+			t.Fatalf("未回退旧会话: %+v ok=%v", got, ok)
+		}
+		if !lg.has("读取激活账号会话失败，回退旧会话") {
+			t.Fatalf("缺少激活账号会话损坏日志: %v", lg.lines)
+		}
+	})
+}
+
+func TestAssembleRestoresEqualizer(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	pb := &stubPlayback{}
+	deps := testDeps(&testLogger{})
+	deps.OpenSink = func(audio.Format) (audio.Sink, error) { return &stubSink{}, nil }
+	deps.NewEngine = func(audio.Sink, ...player.Option) (player.Playback, error) { return pb, nil }
+
+	settings := config.DefaultSettings()
+	settings.Equalizer = []float64{-12, -6, -2, 0, 1, 3, 5, 7, 9, 12}
+	app := assemble(paths, settings, deps)
+	defer app.Close()
+
+	want := settings.Normalize().Equalizer
+	if !reflect.DeepEqual(pb.eq, want) {
+		t.Fatalf("均衡器未注入: got %v want %v", pb.eq, want)
+	}
+}
+
+func TestAssembleSkipsEqualizerOnPlaybackWithoutSupport(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	var traced []string
+	deps := testDeps(&testLogger{})
+	deps.Trace = func(step string) { traced = append(traced, step) }
+
+	settings := config.DefaultSettings()
+	settings.Equalizer = []float64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	app := assemble(paths, settings, deps) // 无音频设备 → player.Fake，无 SetEqualizer
+	defer app.Close()
+
+	if _, ok := app.Playback.(interface{ SetEqualizer([]float64) }); ok {
+		t.Fatal("回退播放器不应支持均衡器")
+	}
+	if !hasStep(traced, "skip-equalizer") {
+		t.Fatalf("未记录跳过均衡器: %v", traced)
+	}
+}
+
+func hasStep(steps []string, want string) bool {
+	for _, step := range steps {
+		if step == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAccountAPIForwardsSMSToAccount(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	app := assemble(paths, config.DefaultSettings(), testDeps(&testLogger{}))
+	defer app.Close()
+
+	api, ok := app.API.(smsLoginAPI)
+	if !ok {
+		t.Fatalf("API 未暴露窄接口短信登录能力: %T", app.API)
+	}
+	ctx := context.Background()
+	// 非法手机号在协议层本地校验即失败，不发起任何网络请求。
+	if err := api.SMSCode(ctx, "123"); !errors.Is(err, kugou.ErrInvalidPhone) {
+		t.Fatalf("SMSCode 未转发到账号层: %v", err)
+	}
+	if _, err := api.LoginSMS(ctx, "123", "000000"); !errors.Is(err, kugou.ErrInvalidPhone) {
+		t.Fatalf("LoginSMS 未转发到账号层: %v", err)
+	}
+}
+
 type stubPlayback struct {
 	closes  int
 	volume  float64
+	eq      []float64
 	onClose func()
 }
 
@@ -403,6 +606,7 @@ func (p *stubPlayback) Play() error                                   { return n
 func (p *stubPlayback) Pause() error                                  { return nil }
 func (p *stubPlayback) Seek(time.Duration) error                      { return nil }
 func (p *stubPlayback) SetVolume(v float64)                           { p.volume = v }
+func (p *stubPlayback) SetEqualizer(bands []float64)                  { p.eq = append([]float64(nil), bands...) }
 func (p *stubPlayback) Position() time.Duration                       { return 0 }
 func (p *stubPlayback) State() player.PlayerState                     { return player.PlayerState{} }
 func (p *stubPlayback) Spectrum() []float32                           { return nil }
