@@ -78,6 +78,44 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// ReportPlay 是写操作；失败不打断播放，也不自动重试。
 		return m, nil
 
+	case exploreCardsMsg:
+		m.onExploreCardsMsg(msg)
+		return m, nil
+
+	case exploreTagsMsg:
+		return m, m.onExploreTagsMsg(msg)
+
+	case explorePlaylistsMsg:
+		return m, m.onExplorePlaylistsMsg(msg)
+
+	case exploreChartsMsg:
+		m.onExploreChartsMsg(msg)
+		return m, nil
+
+	case chartDetailMsg:
+		return m, m.onChartDetailMsg(msg)
+
+	case chartSongsMsg:
+		return m, m.onChartSongsMsg(msg)
+
+	case artistDetailMsg:
+		return m, m.onArtistDetailMsg(msg)
+
+	case artistSongsMsg:
+		return m, m.onArtistSongsMsg(msg)
+
+	case artistAlbumsMsg:
+		return m, m.onArtistAlbumsMsg(msg)
+
+	case albumDetailMsg:
+		return m, m.onAlbumDetailMsg(msg)
+
+	case albumSongsMsg:
+		return m, m.onAlbumSongsMsg(msg)
+
+	case artistResolveMsg:
+		return m, m.onArtistResolveMsg(msg)
+
 	case lyricMsg:
 		m.onLyricMsg(msg)
 		return m, nil
@@ -173,6 +211,13 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// 私人 FM 页面键：Esc/q 返回来源页，n/b/m/d/f/r/Enter 是 FM 语义。
 	if m.page == PageFM {
 		if cmd, handled := m.handleFMKey(k); handled {
+			return m, cmd
+		}
+	}
+
+	// 探索发现：Tab 切栏目、方向键二维移动、二级页自己的分页与 Tab 语义。
+	if m.page == PageExplore {
+		if cmd, handled := m.handleExploreKey(k); handled {
 			return m, cmd
 		}
 	}
@@ -354,13 +399,15 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "当前页没有可刷新的数据 · 按 ? 查看键位"
 		return m, nil
 	case "c":
-		if m.page == PageDaily || m.page == PageSearch || (m.page == PagePlaylists && m.detail) {
+		if m.page == PageDaily || m.page == PageSearch || (m.page == PagePlaylists && m.detail) ||
+			(m.page == PageExplore && m.exploreHasSongList()) {
 			return m, m.toggleFavorite()
 		}
 		m.status = "当前页没有可收藏的歌曲"
 		return m, nil
 	case "a":
-		if m.page == PageDaily || m.page == PageSearch || m.page == PageQueue || (m.page == PagePlaylists && m.detail) {
+		if m.page == PageDaily || m.page == PageSearch || m.page == PageQueue || (m.page == PagePlaylists && m.detail) ||
+			(m.page == PageExplore && m.exploreHasSongList()) {
 			m.insertNext()
 			return m, nil
 		}
@@ -370,17 +417,17 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.page == PageQueue {
 			return m, m.jumpQueueSource()
 		}
-		if m.page == PageDaily || m.page == PageSearch || (m.page == PagePlaylists && m.detail) {
-			m.status = "歌手页未开放（phase 2）· 可用 / 搜索歌手名"
-			return m, nil
+		if m.page == PageDaily || m.page == PageSearch || (m.page == PagePlaylists && m.detail) ||
+			(m.page == PageExplore && m.exploreHasSongList()) {
+			return m, m.openArtistFromSelected()
 		}
-		m.status = "歌手页未开放（phase 2）"
+		m.status = "当前页没有可进入的歌手 · 按 / 搜索歌手名"
 		return m, nil
 	case "f":
 		if m.page == PageQueue {
 			return m, m.openQueuePlaylistPicker()
 		}
-		if m.page == PagePlaylists && m.detail {
+		if (m.page == PagePlaylists && m.detail) || (m.page == PageExplore && m.sub == subPlaylist && m.detail) {
 			m.openPlaylistPicker()
 			return m, nil
 		}
@@ -800,6 +847,8 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 					return m, m.openSelectedPlaylist()
 				case PageQueue:
 					return m, m.playQueueSelected()
+				case PageExplore:
+					return m, m.exploreActivate()
 				}
 			}
 		}

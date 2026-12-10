@@ -80,19 +80,20 @@ func BenchmarkModelViewImmersive(b *testing.B) {
 	}
 }
 
-// TestPhase2PagesShowNotOpen 是波 5 边界：探索发现仍是「未开放」，
-// 不能出现示例曲目、假卡片或假交互。私人 FM 已在 phase 2 实现。
-func TestPhase2PagesShowNotOpen(t *testing.T) {
+// TestExplorePageNoFakeData 是 phase 2 边界：探索发现已接线，未注入数据层时
+// 只显示「数据服务未接入」，不能出现示例卡片、示例歌单或假交互。
+func TestExplorePageNoFakeData(t *testing.T) {
 	m := newSized(t, 120, 40)
-	for _, key := range []rune{'3'} {
-		next, _ := press(t, m, keyPress(key, string(key)))
-		m = next
-		frame := plainContent(m.View())
-		if !strings.Contains(frame, "未开放") || !strings.Contains(frame, "phase 2") {
-			t.Fatalf("第 %c 页未显示未开放\n%s", key, frame)
-		}
-		if strings.Contains(frame, "示例歌曲") || strings.Contains(frame, "示例歌单") {
-			t.Fatalf("第 %c 页出现假数据\n%s", key, frame)
-		}
+	next, _ := press(t, m, keyPress('3', "3"))
+	m = next
+	frame := plainContent(m.View())
+	if !strings.Contains(frame, "探索发现 · 综合") {
+		t.Fatalf("探索页缺少栏目标题\n%s", frame)
+	}
+	if !strings.Contains(frame, "数据服务未接入") {
+		t.Fatalf("未注入数据层时应提示数据服务未接入\n%s", frame)
+	}
+	if strings.Contains(frame, "示例歌曲") || strings.Contains(frame, "示例歌单") {
+		t.Fatalf("探索页出现假数据\n%s", frame)
 	}
 }

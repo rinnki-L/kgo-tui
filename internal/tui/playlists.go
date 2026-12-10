@@ -131,6 +131,8 @@ func (m *Model) pageEntryCmd() tea.Cmd {
 			return nil
 		}
 		return m.reloadPlaylists()
+	case PageExplore:
+		return m.exploreEntryCmd()
 	case PageAccount:
 		if m.api == nil || m.profile.loaded || m.profile.loading || m.auth == authLoggedOut {
 			return nil
@@ -209,6 +211,9 @@ func (m *Model) openPlaylist(pl kugou.Playlist) tea.Cmd {
 	}
 	m.pushBack()
 	m.detail = true
+	if m.page == PageExplore {
+		m.sub = subPlaylist
+	}
 	m.focus = FocusContent
 	m.setContentState(contentState{})
 
@@ -228,7 +233,7 @@ func (m *Model) openPlaylist(pl kugou.Playlist) tea.Cmd {
 
 // reloadDetail 重新拉取详情第一页（r 重试）。
 func (m *Model) reloadDetail() tea.Cmd {
-	if !m.detail || m.page != PagePlaylists {
+	if !m.inPlaylistDetail() {
 		return nil
 	}
 	m.detailState.gen++
@@ -239,9 +244,30 @@ func (m *Model) reloadDetail() tea.Cmd {
 	return playlistSongsCmd(m.api, m.detailState.playlist, 1, gen)
 }
 
-// maybeLoadMore 在选中项到达底部且还有下一页时发请求。
+// maybeLoadMore 在选中项到达底部且还有下一页时发请求；探索根栏目与二级页
+// 各自维护分页状态。
 func (m *Model) maybeLoadMore() tea.Cmd {
-	if !m.detail || m.page != PagePlaylists {
+	if m.page == PageExplore {
+		if m.sub == subNone {
+			if m.explore.section == explorePlaylists {
+				return m.maybeLoadExplorePlaylists()
+			}
+			return nil
+		}
+		switch m.sub {
+		case subChart:
+			return m.maybeLoadChartMore()
+		case subArtist:
+			if m.artistPage.tab == 1 {
+				return m.maybeLoadArtistAlbumsMore()
+			}
+			return m.maybeLoadArtistSongsMore()
+		case subAlbum:
+			return m.maybeLoadAlbumMore()
+		}
+		return nil
+	}
+	if !m.inPlaylistDetail() {
 		return nil
 	}
 	d := &m.detailState
@@ -260,7 +286,7 @@ func (m *Model) maybeLoadMore() tea.Cmd {
 }
 
 func (m *Model) onPlaylistSongsMsg(msg playlistSongsMsg) tea.Cmd {
-	if msg.gen != m.detailState.gen || !m.detail || m.page != PagePlaylists {
+	if msg.gen != m.detailState.gen || !m.inPlaylistDetail() {
 		return nil
 	}
 	d := &m.detailState
@@ -306,7 +332,7 @@ func (m *Model) onPlaylistSongsMsg(msg playlistSongsMsg) tea.Cmd {
 }
 
 func (m *Model) onPlaylistMetaMsg(msg playlistMetaMsg) {
-	if msg.gen != m.detailState.gen || msg.err != nil || !m.detail || m.page != PagePlaylists {
+	if msg.gen != m.detailState.gen || msg.err != nil || !m.inPlaylistDetail() {
 		return
 	}
 	if msg.playlist.Name == "" {
@@ -350,7 +376,7 @@ func (m Model) detailCount() int {
 
 // detailSelectedSong 返回详情内选中歌曲在 songs 中的下标与歌曲。
 func (m Model) detailSelected() (kugou.Song, int, bool) {
-	if !m.detail || m.page != PagePlaylists {
+	if !m.inPlaylistDetail() {
 		return kugou.Song{}, 0, false
 	}
 	idx := m.contentState().sel

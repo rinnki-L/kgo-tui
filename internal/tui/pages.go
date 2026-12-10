@@ -157,6 +157,11 @@ func (m Model) listCount() int {
 			return len(m.detailState.songs)
 		}
 		return len(m.playlists)
+	case PageExplore:
+		if m.sub != subNone {
+			return m.secondaryCount()
+		}
+		return m.exploreSectionCount()
 	case PageQueue:
 		if m.queue != nil {
 			return m.queue.Len()
@@ -178,6 +183,8 @@ func (m Model) currentSongs() []kugou.Song {
 		if m.detail {
 			return m.detailState.songs
 		}
+	case PageExplore:
+		return m.secondarySongs()
 	case PageQueue:
 		if m.queue != nil {
 			return m.queue.List()
@@ -541,6 +548,19 @@ func (m *Model) playSelected() tea.Cmd {
 	if m.page == PagePlaylists && m.detail {
 		m.queueSource = "歌单 · " + m.detailState.playlist.Name
 		m.queueSourceID = m.detailState.playlist.ID
+	}
+	if m.page == PageExplore {
+		switch m.sub {
+		case subPlaylist:
+			m.queueSource = "歌单 · " + m.detailState.playlist.Name
+			m.queueSourceID = m.detailState.playlist.ID
+		case subChart:
+			m.queueSource = "榜单 · " + m.chartDetail.chart.Name
+		case subArtist:
+			m.queueSource = "歌手 · " + m.artistPage.artist.Name
+		case subAlbum:
+			m.queueSource = "专辑 · " + m.albumPage.album.Name
+		}
 	}
 	m.playGen++
 	m.advancing = false

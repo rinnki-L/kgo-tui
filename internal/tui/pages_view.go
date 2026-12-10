@@ -19,6 +19,12 @@ const (
 // pageTableLines 按页渲染一个有数据的列表。
 func (m Model) pageTableLines(innerW, innerH int) []string {
 	switch {
+	case m.page == PageExplore && m.sub == subNone:
+		return m.exploreLines(innerW, innerH)
+	case m.page == PageExplore && m.sub == subPlaylist && m.detail:
+		return m.playlistDetailTableLines(innerW, innerH)
+	case m.page == PageExplore && m.sub != subNone:
+		return m.secondaryTableLines(innerW, innerH)
 	case m.page == PagePlaylists && m.detail:
 		return m.playlistDetailTableLines(innerW, innerH)
 	case m.page == PagePlaylists:
@@ -35,7 +41,7 @@ func (m Model) pageTableLines(innerW, innerH int) []string {
 
 // detailLeading 是歌单详情在表格上方额外占用的行数（封面/名称/操作提示）。
 func (m Model) detailLeading(innerH int) int {
-	if m.page != PagePlaylists || !m.detail || m.layout.Compact() || innerH < 14 {
+	if !m.inPlaylistDetail() || m.layout.Compact() || innerH < 14 {
 		return 0
 	}
 	return 2
@@ -54,6 +60,9 @@ func (m Model) playlistDetailTableLines(innerW, innerH int) []string {
 			owner = "我"
 		}
 		note := fmt.Sprintf("  %d 首 · %s · Enter 播放 · x 删除 · c 收藏 · f 加入其他歌单", m.detailCount(), owner)
+		if m.page == PageExplore {
+			note = fmt.Sprintf("  %d 首 · %s · Enter 播放 · c 收藏 · f 加入其他歌单 · Esc 返回探索", m.detailCount(), owner)
+		}
 		lines = append(lines, m.styles.Muted.Render(fit(note, innerW)))
 	}
 	return append(lines, m.songTableLines(innerW, innerH-leading, m.detailState.songs)...)

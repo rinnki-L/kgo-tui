@@ -139,6 +139,40 @@ func (m Model) renderContent(h int) string {
 		if n := m.listCount(); n > 0 {
 			title += fmt.Sprintf(" · 共 %d 首", n)
 		}
+	case PageExplore:
+		switch m.sub {
+		case subNone:
+			title += " · " + m.explore.section.title()
+			if m.explore.section == explorePlaylists && len(m.explore.tags) > 0 && m.explore.tagSel < len(m.explore.tags) {
+				title += " · " + m.explore.tags[m.explore.tagSel].Name
+			}
+		case subPlaylist:
+			title = m.detailState.playlist.Name
+			if n := m.detailCount(); n > 0 || !m.detailState.loading {
+				title += fmt.Sprintf(" · 共 %d 首", n)
+			}
+		case subChart:
+			title = fallback(m.chartDetail.chart.Name, "榜单")
+			n := len(m.chartDetail.songs)
+			if m.chartDetail.chart.SongCount > n {
+				n = m.chartDetail.chart.SongCount
+			}
+			if n > 0 || !m.chartDetail.loading {
+				title += fmt.Sprintf(" · 共 %d 首", n)
+			}
+		case subArtist:
+			title = fallback(m.artistPage.artist.Name, "歌手")
+			if m.artistPage.tab == 1 {
+				title += fmt.Sprintf(" · 专辑 %d", len(m.artistPage.albums))
+			} else {
+				title += fmt.Sprintf(" · 单曲 %d", len(m.artistPage.songs))
+			}
+		case subAlbum:
+			title = fallback(m.albumPage.album.Name, "专辑")
+			if n := len(m.albumPage.songs); n > 0 || !m.albumPage.loading {
+				title += fmt.Sprintf(" · 共 %d 首", n)
+			}
+		}
 	case PageFM:
 		title += " · 频道 " + fmModeLabel(m.fm.mode)
 	}
@@ -151,6 +185,14 @@ func (m Model) renderContent(h int) string {
 
 func (m Model) contentLines(innerW, innerH int) []string {
 	switch {
+	case m.page == PageExplore && m.sub == subPlaylist && !m.listPage():
+		return m.playlistDetailStateLines()
+	case m.page == PageExplore && m.sub != subNone && !m.listPage():
+		return m.secondaryStateLines()
+	case m.page == PageExplore && m.sub != subNone:
+		return m.pageTableLines(innerW, innerH)
+	case m.page == PageExplore:
+		return m.exploreLines(innerW, innerH)
 	case m.page == PagePlaylists && m.detail && !m.listPage():
 		return m.playlistDetailStateLines()
 	case m.listPage():
@@ -605,6 +647,14 @@ func (m Model) renderModalBox(mod Modal, w int) string {
 				pad("f 喜欢    d 不喜欢    m 切换频道    +/− 音量", textBG),
 				pad("Enter 重试    i 沉浸页    Esc/q 返回", textBG),
 				pad("1–8 切页    ? 帮助", textBG),
+				pad("任意键关闭", m.stylesForBG(bg)),
+			}
+		case PageExplore:
+			lines = []string{
+				pad("Tab / [ ] 切栏目    ←/→↑/↓ 移动    Enter 进入/播放", textBG),
+				pad("歌单广场：↑ 进分类    ←/→ 换分类    Enter 打开歌单", textBG),
+				pad("榜单/歌手/专辑：Tab 切页    s 排序    n/b 切歌", textBG),
+				pad("Esc/Backspace 返回上一层    g 歌手    / 搜索", textBG),
 				pad("任意键关闭", m.stylesForBG(bg)),
 			}
 		default:

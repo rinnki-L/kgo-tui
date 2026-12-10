@@ -113,26 +113,52 @@ func (m Model) hitRegions() hitTable {
 		}
 	}
 
-	// 内容行：按可视窗口与滚动偏移映射到条目索引。
+	// 内容行：探索根栏目按卡片网格命中；其余列表按可视窗口与滚动偏移映射。
 	if l.ContentWidth > 0 && l.TopHeight > 2 && m.listPage() {
 		innerH := m.contentInnerHeight()
 		innerW := l.ContentWidth - 2
 		x := l.NavWidth + 1
-		st := m.contentState()
-		rowH := m.rowHeight()
-		top := 1 + m.detailLeading(innerH)
-		if !l.Compact() {
-			top++ // 表头
-		}
-		vis := m.visibleItems(innerH)
-		for i := 0; i < vis; i++ {
-			idx := st.scroll + i
-			if idx >= m.listCount() {
-				break
+		if m.exploreRoot() {
+			cols, cardW := m.exploreGridCols(innerW)
+			header := len(m.exploreHeaderLines(innerW))
+			st := m.contentState()
+			rows := m.exploreGridRows(innerH)
+			count := m.listCount()
+			for r := 0; r < rows; r++ {
+				rowStart := st.scroll + r*cols
+				if rowStart >= count {
+					break
+				}
+				for c := 0; c < cols; c++ {
+					idx := rowStart + c
+					if idx >= count {
+						break
+					}
+					hits = append(hits, hitRegion{
+						kind: hitContentItem,
+						x0:   x + c*(cardW+exploreCardGap),
+						y0:   1 + header + r*(exploreCardH+exploreCardGap),
+						w:    cardW, h: exploreCardH, index: idx,
+					})
+				}
 			}
-			hits = append(hits, hitRegion{
-				kind: hitContentItem, x0: x, y0: top + i*rowH, w: innerW, h: rowH, index: idx,
-			})
+		} else {
+			st := m.contentState()
+			rowH := m.rowHeight()
+			top := 1 + m.listLeading(innerH)
+			if !l.Compact() {
+				top++ // 表头
+			}
+			vis := m.visibleItems(innerH)
+			for i := 0; i < vis; i++ {
+				idx := st.scroll + i
+				if idx >= m.listCount() {
+					break
+				}
+				hits = append(hits, hitRegion{
+					kind: hitContentItem, x0: x, y0: top + i*rowH, w: innerW, h: rowH, index: idx,
+				})
+			}
 		}
 	}
 

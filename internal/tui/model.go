@@ -74,9 +74,10 @@ func (p Page) Title() string {
 	}
 }
 
-// Phase2 表示该页在 v1 不验收，入口显示未开放。
+// Phase2 表示该页在 v1 不验收、入口显示未开放。
+// 私人 FM 与探索发现已在 phase 2 接线，这里不再返回任何页面。
 func (p Page) Phase2() bool {
-	return p == PageExplore
+	return false
 }
 
 // ModalKind 是模态类型。壳层实现退出确认、帮助、搜索窗、登录引导与歌单写操作。
@@ -151,12 +152,15 @@ type avatarState struct {
 }
 
 // backEntry 是返回栈的一帧，记录来源页与内容区位置（docs/ui-ux.md §9）。
+// sub/detail 记录二级页面上下文，保证从专辑返回歌手、从歌单返回探索原卡片。
 type backEntry struct {
 	page   Page
 	navIdx int
 	focus  Focus
 	sel    int
 	scroll int
+	sub    subPage
+	detail bool
 }
 
 // Option 配置 Model。
@@ -345,6 +349,14 @@ type Model struct {
 	fm           fmState
 	fmReturnPage Page
 
+	// 探索发现三段式数据与二级页（榜单/歌手/专辑）。
+	explore     exploreState
+	sub         subPage
+	chartDetail chartDetailState
+	artistPage  artistPageState
+	albumPage   albumPageState
+	artistGen   uint64
+
 	// 播放器上一帧快照，用于识别自然播完；advancing 防止同一次结束重复推进。
 	lastPlayer player.PlayerState
 	advancing  bool
@@ -510,7 +522,10 @@ func (m Model) visibleItems(innerH int) int {
 	if !m.listPage() {
 		return 0
 	}
-	h := innerH - m.detailLeading(innerH)
+	if m.exploreRoot() {
+		return m.exploreGridVisible(innerH)
+	}
+	h := innerH - m.listLeading(innerH)
 	if !m.layout.Compact() {
 		h-- // 表头
 	}
@@ -526,6 +541,10 @@ func (m Model) visibleItems(innerH int) int {
 
 // clampContent 让选中项落在合法范围，并把滚动窗口拉回可视区。
 func (m *Model) clampContent(innerH int) {
+	if m.exploreRoot() {
+		m.clampExploreSelection(innerH)
+		return
+	}
 	st := m.contentState()
 	count := m.listCount()
 	if count <= 0 {
@@ -574,6 +593,7 @@ func (m *Model) pushBack() {
 	st := m.contentState()
 	m.back[m.backDepth] = backEntry{
 		page: m.page, navIdx: m.navIdx, focus: m.focus, sel: st.sel, scroll: st.scroll,
+		sub: m.sub, detail: m.detail,
 	}
 	m.backDepth++
 }
@@ -588,10 +608,11 @@ func (m *Model) popBack() bool {
 	m.page = e.page
 	m.navIdx = e.navIdx
 	m.focus = e.focus
-	if m.detail {
+	m.sub = e.sub
+	m.detail = e.detail
+	if !m.detail {
 		m.detailState = playlistDetail{}
 	}
-	m.detail = false
 	m.setContentState(contentState{sel: e.sel, scroll: e.scroll})
 	m.recomputeLayout()
 	return true
@@ -614,6 +635,10 @@ func (m *Model) switchPage(p Page) {
 	// 从歌单详情直接切到别的页时丢弃详情与它的返回栈，避免 Esc 弹回旧详情。
 	if m.detail && p != m.page {
 		m.backDepth = 0
+	}
+	// 切到探索发现或离开它时回到根栏目，避免带出旧二级页。
+	if m.sub != subNone || p == PageExplore {
+		m.resetSecondary()
 	}
 	m.page = p
 	m.navIdx = int(p) - 1
@@ -684,6 +709,9 @@ func (m *Model) setPageStatus() {
 		default:
 			m.status = "未登录 · F5 扫码登录 · r 刷新二维码"
 		}
+		return
+	case m.page == PageExplore:
+		m.status = m.exploreStatus()
 		return
 	case m.page.Phase2():
 		m.status = m.page.Title() + " 未开放（phase 2）· 按 1–8 切页"
