@@ -26,6 +26,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // 旧 tick 链，丢弃
 		}
 		m.ticking = false
+		if cmd := m.pollTrackEnd(); cmd != nil {
+			return m, tea.Batch(cmd, m.ensureTick())
+		}
 		return m, m.ensureTick()
 
 	case tea.KeyPressMsg:
@@ -44,6 +47,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case playResultMsg:
 		return m, m.onPlayResult(msg)
+
+	case trackEndMsg:
+		return m, m.onTrackEndMsg(msg)
+
+	case lyricMsg:
+		m.onLyricMsg(msg)
+		return m, nil
+
+	case coverResultMsg:
+		m.onCoverMsg(msg)
+		return m, nil
 
 	case favoriteMsg:
 		m.onFavoriteMsg(msg)
@@ -161,7 +175,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "i":
 		m.immersive = true
 		m.status = "沉浸播放页（壳层）· i / Esc / q 退出"
-		return m, m.ensureTick()
+		cmds := []tea.Cmd{m.ensureTick()}
+		if cmd := m.refreshCover(m.nowSong); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		return m, tea.Batch(cmds...)
 
 	case "up", "k":
 		if m.focus == FocusNavigation {
@@ -220,6 +238,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m, m.playSelected()
 			}
 			return m, m.openSelectedPlaylist()
+		case PageQueue:
+			return m, m.playQueueSelected()
 		case PageSettings:
 			return m, m.adjustSettings(1)
 		case PageAccount:
@@ -270,6 +290,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m, m.reloadDetail()
 			}
 			return m, m.reloadPlaylists()
+		case PageQueue:
+			m.queueStatus()
+			return m, nil
 		case PageSettings:
 			m.settingsEnterStatus()
 			return m, nil
@@ -288,13 +311,16 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "当前页没有可收藏的歌曲"
 		return m, nil
 	case "a":
-		if m.page == PageDaily || m.page == PageSearch || (m.page == PagePlaylists && m.detail) {
+		if m.page == PageDaily || m.page == PageSearch || m.page == PageQueue || (m.page == PagePlaylists && m.detail) {
 			m.insertNext()
 			return m, nil
 		}
 		m.status = "当前页没有可插入队列的歌曲"
 		return m, nil
 	case "g":
+		if m.page == PageQueue {
+			return m, m.jumpQueueSource()
+		}
 		if m.page == PageDaily || m.page == PageSearch || (m.page == PagePlaylists && m.detail) {
 			m.status = "歌手页未开放（phase 2）· 可用 / 搜索歌手名"
 			return m, nil
@@ -302,18 +328,24 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "歌手页未开放（phase 2）"
 		return m, nil
 	case "f":
+		if m.page == PageQueue {
+			return m, m.openQueuePlaylistPicker()
+		}
 		if m.page == PagePlaylists && m.detail {
 			m.openPlaylistPicker()
 			return m, nil
 		}
-		m.status = "f 仅在歌单详情把曲目加入其他歌单"
+		m.status = "f 仅在歌单详情或播放队列把曲目加入其他歌单"
 		return m, nil
 	case "x", "delete":
+		if m.page == PageQueue {
+			return m, m.removeQueueSelected()
+		}
 		if m.page == PagePlaylists && m.detail {
 			m.requestRemoveSong()
 			return m, nil
 		}
-		m.status = "当前页没有可移除项 · x 仅在歌单详情可用"
+		m.status = "当前页没有可移除项 · x 仅用于播放队列与歌单详情"
 		return m, nil
 	case "s":
 		return m, m.toggleShuffleShortcut()
@@ -325,8 +357,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "v 仅在搜索页切换歌曲/歌单"
 		return m, nil
 	case "n", "b":
-		m.status = "队列切歌尚未接入（下一波）· 可在列表按 Enter 起播"
-		return m, nil
+		if k == "n" {
+			return m, m.skipTrack(1)
+		}
+		return m, m.skipTrack(-1)
 	case "p":
 		return m, m.cycleImageProtocolSetting()
 	case "f5":
@@ -364,6 +398,23 @@ func (m Model) handleImmersiveKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.ensureTick()
 	case "space":
 		return m, m.togglePlay()
+	case "n":
+		return m, m.skipTrack(1)
+	case "b":
+		return m, m.skipTrack(-1)
+	case "left", "h":
+		m.seek(-10 * time.Second)
+		return m, nil
+	case "right":
+		m.seek(10 * time.Second)
+		return m, nil
+	case "l":
+		m.cycleLyricMode()
+		return m, nil
+	case "r":
+		return m, tea.Batch(m.reloadLyricCmd(), m.reloadCoverCmd())
+	case "p":
+		return m, m.cycleImageProtocolSetting()
 	case "?":
 		m.pushModal(newHelpModal())
 		return m, nil
@@ -572,12 +623,35 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// 沉浸页覆盖四区布局，只有右键退出走鼠标（§11）。
+	// 沉浸页覆盖四区布局：右键退出，进度条/播放键沿用统一命中表（§11）。
 	if m.immersive {
-		if msg.button == tea.MouseRight {
+		switch msg.button {
+		case tea.MouseRight:
 			m.immersive = false
 			m.status = "已退出沉浸播放页"
 			return m, m.ensureTick()
+		case tea.MouseWheelUp:
+			m.adjustVolume(-0.05)
+			return m, nil
+		case tea.MouseWheelDown:
+			m.adjustVolume(0.05)
+			return m, nil
+		case tea.MouseLeft:
+			switch msg.kind {
+			case hitProgress:
+				if msg.w > 1 {
+					frac := float64(msg.x-msg.x0) / float64(msg.w-1)
+					frac = clamp01(frac)
+					st := playerState(m.playback)
+					m.seekTo(time.Duration(frac * float64(st.Duration)))
+				}
+			case hitPlayPause:
+				return m, m.togglePlay()
+			case hitRightPane:
+				if m.isDoubleClick(msg.x, msg.y, msg.now) {
+					return m, m.togglePlay()
+				}
+			}
 		}
 		return m, nil
 	}
@@ -642,6 +716,8 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 						return m, m.playSelected()
 					}
 					return m, m.openSelectedPlaylist()
+				case PageQueue:
+					return m, m.playQueueSelected()
 				}
 			}
 		}
@@ -705,13 +781,21 @@ func (m *Model) togglePlay() tea.Cmd {
 		m.status = "未装配播放器 · 按 1–8 切页"
 		return nil
 	}
-	if m.playback.State().Status == player.StatusPlaying {
+	st := m.playback.State()
+	if st.Status == player.StatusPlaying {
 		_ = m.playback.Pause()
 		m.status = "已暂停 · Space 继续"
-	} else {
-		_ = m.playback.Play()
-		m.status = "开始播放（假数据）· Space 暂停"
+		return m.ensureTick()
 	}
+	// 队列指针停在待播项（如移除当前项后）：Space 从该曲目重新起播，
+	// 而不是恢复已经失效的旧音频。
+	if m.nowPlaying == "" && m.queue != nil {
+		if _, ok := m.queue.Current(); ok {
+			return m.playQueueCurrent()
+		}
+	}
+	_ = m.playback.Play()
+	m.status = "继续播放 · Space 暂停"
 	return m.ensureTick()
 }
 

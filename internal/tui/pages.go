@@ -82,6 +82,14 @@ type playResultMsg struct {
 	err  error
 }
 
+// trackEndMsg 是一次自然播完推进队列的结果。
+type trackEndMsg struct {
+	gen      uint64
+	song     kugou.Song
+	advanced bool
+	err      error
+}
+
 type favoriteMsg struct {
 	hash  string
 	liked bool
@@ -111,26 +119,6 @@ func searchPlaylistsCmd(api kugou.MusicAPI, keyword string, gen uint64) tea.Cmd 
 	}
 }
 
-// playCmd 取播放地址并交给播放层。全部 IO 发生在这条一次性 goroutine 里。
-func playCmd(api kugou.MusicAPI, pb player.Playback, song kugou.Song, q kugou.Quality, gen uint64) tea.Cmd {
-	return func() tea.Msg {
-		ctx := context.Background()
-		src, err := api.SongURL(ctx, song, q)
-		if err != nil {
-			return playResultMsg{gen: gen, song: song, err: err}
-		}
-		if pb != nil {
-			if err := pb.Load(ctx, src); err != nil {
-				return playResultMsg{gen: gen, song: song, err: err}
-			}
-			if err := pb.Play(); err != nil {
-				return playResultMsg{gen: gen, song: song, err: err}
-			}
-		}
-		return playResultMsg{gen: gen, song: song}
-	}
-}
-
 func favoriteCmd(api kugou.MusicAPI, song kugou.Song, liked bool) tea.Cmd {
 	return func() tea.Msg {
 		err := api.Favorite(context.Background(), song, liked)
@@ -155,6 +143,10 @@ func (m Model) listCount() int {
 			return len(m.detailState.songs)
 		}
 		return len(m.playlists)
+	case PageQueue:
+		if m.queue != nil {
+			return m.queue.Len()
+		}
 	}
 	return 0
 }
@@ -171,6 +163,10 @@ func (m Model) currentSongs() []kugou.Song {
 	case PagePlaylists:
 		if m.detail {
 			return m.detailState.songs
+		}
+	case PageQueue:
+		if m.queue != nil {
+			return m.queue.List()
 		}
 	}
 	return nil
@@ -392,6 +388,72 @@ func (m *Model) toggleSearchKind() {
 
 // ---- 播放与队列上下文 ----
 
+// prepareQueue 把当前 API、音质与播放器接到队列回调上。回调在 tea.Cmd
+// goroutine 里执行，Update 不参与网络或解码。
+func (m *Model) prepareQueue() {
+	if m.queue == nil {
+		m.queue = player.NewQueue()
+	}
+	q := m.queue
+	pb := m.playback
+	api := m.api
+	quality := m.quality
+	sourceFn := m.queueSourceFn
+	q.SetSource(func(ctx context.Context, song kugou.Song) (kugou.AudioSource, error) {
+		if sourceFn != nil {
+			return sourceFn(ctx, song)
+		}
+		if api == nil {
+			return kugou.AudioSource{}, errors.New("数据服务未接入")
+		}
+		return api.SongURL(ctx, song, quality)
+	})
+	q.SetPlay(func(ctx context.Context, song kugou.Song, src kugou.AudioSource) error {
+		if pb == nil {
+			return nil
+		}
+		if err := pb.Load(ctx, src); err != nil {
+			return err
+		}
+		return pb.Play()
+	})
+	q.SetStop(func() {
+		if pb != nil {
+			_ = pb.Pause()
+		}
+	})
+}
+
+// replaceQueueAt 用列表原序整体替换队列，并把当前项定位到 idx。
+// 随机开关只在内部遍历顺序上生效，不改变这里传入的原始顺序。
+func (m *Model) replaceQueueAt(songs []kugou.Song, idx int) {
+	if m.queue == nil {
+		return
+	}
+	q := m.queue
+	shuffle := q.Shuffle()
+	if shuffle {
+		q.SetShuffle(false)
+	}
+	q.Replace(songs)
+	for i := 0; i < idx; i++ {
+		if _, ok := q.Next(); !ok {
+			break
+		}
+	}
+	if shuffle {
+		q.SetShuffle(true)
+	}
+}
+
+// queuePlayCmd 让真实队列取链并起播当前项；失败不移动队列。
+func queuePlayCmd(q *player.Queue, song kugou.Song, gen uint64) tea.Cmd {
+	return func() tea.Msg {
+		err := q.PlayCurrent(context.Background())
+		return playResultMsg{gen: gen, song: song, err: err}
+	}
+}
+
 // playSelected 从当前列表起播；整单作为队列上下文。
 func (m *Model) playSelected() tea.Cmd {
 	if m.api == nil {
@@ -422,35 +484,199 @@ func (m *Model) playSelected() tea.Cmd {
 	}
 	song := songs[idx]
 
-	m.queue = append([]kugou.Song(nil), songs...)
-	m.queueIdx = idx
+	m.prepareQueue()
+	m.replaceQueueAt(songs, idx)
 	m.queueSource = m.page.Title()
+	m.queueSourcePage = m.page
+	m.queueSourceID = ""
 	if m.page == PagePlaylists && m.detail {
 		m.queueSource = "歌单 · " + m.detailState.playlist.Name
+		m.queueSourceID = m.detailState.playlist.ID
 	}
 	m.playGen++
+	m.advancing = false
+	m.clearMediaForSwitch()
+	m.nowSong = song
+	m.nowPlaying = ""
 	m.status = "正在加载：" + songLabel(song) + "…"
-	return playCmd(m.api, m.playback, song, m.quality, m.playGen)
+	return queuePlayCmd(m.queue, song, m.playGen)
+}
+
+// playQueueSelected 播放队列页选中的曲目；不覆盖队列来源与原始顺序。
+func (m *Model) playQueueSelected() tea.Cmd {
+	if m.queue == nil || m.queue.Len() == 0 {
+		m.status = "队列为空 · 先去每日推荐按 Enter 播放"
+		return nil
+	}
+	songs := m.queue.List()
+	idx := m.contentState().sel
+	if idx < 0 || idx >= len(songs) {
+		idx = 0
+	}
+	song := songs[idx]
+	m.prepareQueue()
+	m.replaceQueueAt(songs, idx)
+	return m.startQueueCurrent(song)
+}
+
+// playQueueCurrent 从队列当前指针起播（移除当前项后的待播项、Space 续播）。
+func (m *Model) playQueueCurrent() tea.Cmd {
+	if m.queue == nil {
+		return nil
+	}
+	song, ok := m.queue.Current()
+	if !ok {
+		m.status = "队列没有当前曲目 · 去每日推荐按 Enter 播放"
+		return nil
+	}
+	m.prepareQueue()
+	return m.startQueueCurrent(song)
+}
+
+// startQueueCurrent 生成一次带代次的起播命令。
+func (m *Model) startQueueCurrent(song kugou.Song) tea.Cmd {
+	m.playGen++
+	m.advancing = false
+	m.clearMediaForSwitch()
+	m.nowSong = song
+	m.nowPlaying = ""
+	m.status = "正在加载：" + songLabel(song) + "…"
+	return queuePlayCmd(m.queue, song, m.playGen)
 }
 
 func (m *Model) onPlayResult(msg playResultMsg) tea.Cmd {
 	if msg.gen != m.playGen {
 		return nil // 过期起播结果，丢弃
 	}
+	m.advancing = false
 	if msg.err != nil {
+		m.nowPlaying = ""
+		m.nowSong = msg.song
 		if errors.Is(msg.err, kugou.ErrNotLoggedIn) {
 			m.auth = authLoggedOut
 			m.pushModal(newLoginModal("播放在线歌曲需要登录。"))
 			m.status = "需要登录后才能播放 · F5 扫码 · 8 账号页"
 			return nil
 		}
-		m.status = "播放失败：" + errReason(msg.err) + " · Enter 重试"
+		m.status = "播放失败：" + errReason(msg.err) + " · Enter 重试 · n 手动下一首"
 		return nil
 	}
 	m.nowPlaying = msg.song.Hash
 	m.nowSong = msg.song
 	m.status = "正在播放：" + songLabel(msg.song)
-	return m.ensureTick()
+	return m.afterTrackStarted(msg.song)
+}
+
+// afterTrackStarted 在曲目真正起播后对齐歌词/封面并维持 tick。
+func (m *Model) afterTrackStarted(song kugou.Song) tea.Cmd {
+	cmds := make([]tea.Cmd, 0, 3)
+	if cmd := m.ensureTick(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if cmd := m.startLyric(song); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if cmd := m.refreshCover(song); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if len(cmds) == 0 {
+		return nil
+	}
+	return tea.Batch(cmds...)
+}
+
+// skipTrack 手动上一首/下一首；失败停在目标曲目，不继续跳。
+func (m *Model) skipTrack(delta int) tea.Cmd {
+	if m.queue == nil || m.queue.Len() == 0 {
+		m.status = "队列为空 · 先去每日推荐按 Enter 播放"
+		return nil
+	}
+	var song kugou.Song
+	var ok bool
+	if delta >= 0 {
+		song, ok = m.queue.Next()
+		if !ok {
+			m.status = "已经是队列最后一首 · b 上一首 · 6 查看队列"
+			return nil
+		}
+	} else {
+		song, ok = m.queue.Prev()
+		if !ok {
+			m.status = "已经是队列第一首 · n 下一首 · 6 查看队列"
+			return nil
+		}
+	}
+	m.prepareQueue()
+	return m.startQueueCurrent(song)
+}
+
+// pollTrackEnd 在帧 tick 里识别自然播完：上一帧在播、现在暂停且到达结尾。
+func (m *Model) pollTrackEnd() tea.Cmd {
+	if m.playback == nil || m.queue == nil || m.nowPlaying == "" || m.advancing {
+		return nil
+	}
+	cur := m.playback.State()
+	prev := m.lastPlayer
+	m.lastPlayer = cur
+	if prev.Status != player.StatusPlaying ||
+		cur.Status != player.StatusPaused ||
+		cur.Duration <= 0 || cur.Position < cur.Duration {
+		return nil
+	}
+	return m.autoNext()
+}
+
+// autoNext 推进队列并续播下一首；队列结束停在结束态，不循环。
+func (m *Model) autoNext() tea.Cmd {
+	next, ok := m.queue.PeekNext()
+	if !ok {
+		m.nowPlaying = ""
+		m.status = "队列已播完 · 按 6 查看队列 · 在列表 Enter 重新起播"
+		return nil
+	}
+	m.prepareQueue()
+	m.playGen++
+	m.advancing = true
+	m.clearMediaForSwitch()
+	m.nowSong = next
+	m.nowPlaying = ""
+	m.status = "正在加载下一首：" + songLabel(next) + "…"
+	return trackEndCmd(m.queue, next, m.playGen)
+}
+
+func trackEndCmd(q *player.Queue, song kugou.Song, gen uint64) tea.Cmd {
+	return func() tea.Msg {
+		advanced, err := q.OnTrackEnd(context.Background())
+		return trackEndMsg{gen: gen, song: song, advanced: advanced, err: err}
+	}
+}
+
+func (m *Model) onTrackEndMsg(msg trackEndMsg) tea.Cmd {
+	if msg.gen != m.playGen {
+		return nil
+	}
+	m.advancing = false
+	if !msg.advanced {
+		m.nowPlaying = ""
+		m.status = "队列已播完 · 按 6 查看队列 · 在列表 Enter 重新起播"
+		return nil
+	}
+	if msg.err != nil {
+		m.nowPlaying = ""
+		m.nowSong = msg.song
+		if errors.Is(msg.err, kugou.ErrNotLoggedIn) {
+			m.auth = authLoggedOut
+			m.pushModal(newLoginModal("播放在线歌曲需要登录。"))
+			m.status = "需要登录后才能继续播放 · F5 扫码"
+			return nil
+		}
+		m.status = "下一首播放失败：" + errReason(msg.err) + " · Enter 重试 · n 手动下一首"
+		return nil
+	}
+	m.nowPlaying = msg.song.Hash
+	m.nowSong = msg.song
+	m.status = "正在播放：" + songLabel(msg.song)
+	return m.afterTrackStarted(msg.song)
 }
 
 // insertNext 把选中歌曲插到当前播放项之后；已在队列中则移动而非重复。
@@ -460,35 +686,147 @@ func (m *Model) insertNext() {
 		m.status = "当前没有可插入的歌曲"
 		return
 	}
-	if len(m.queue) == 0 {
+	if m.queue == nil || m.queue.Len() == 0 {
 		m.status = "队列为空 · 先在列表按 Enter 起播"
 		return
 	}
-	for i := 0; i < len(m.queue); i++ {
-		if m.queue[i].Hash != song.Hash {
-			continue
-		}
-		if i == m.queueIdx {
-			m.status = "该曲目正在播放 · 无需插入下一首"
-			return
-		}
-		m.queue = append(m.queue[:i], m.queue[i+1:]...)
-		if i < m.queueIdx {
-			m.queueIdx--
-		}
-		break
+	cur, hasCur := m.queue.Current()
+	if hasCur && sameSong(cur, song) {
+		m.status = "该曲目正在播放 · 无需插入下一首"
+		return
 	}
-	pos := m.queueIdx + 1
-	if pos < 0 {
-		pos = 0
-	}
-	if pos > len(m.queue) {
-		pos = len(m.queue)
-	}
-	m.queue = append(m.queue, kugou.Song{})
-	copy(m.queue[pos+1:], m.queue[pos:])
-	m.queue[pos] = song
+	m.queue.InsertNext(song)
 	m.status = "已插入下一首：" + songLabel(song)
+}
+
+// sameSong 判断队列去重口径（hash > album_audio_id > 歌名+歌手）。
+func sameSong(a, b kugou.Song) bool {
+	if a.Hash != "" || b.Hash != "" {
+		return a.Hash != "" && a.Hash == b.Hash
+	}
+	if a.AudioID != "" || b.AudioID != "" {
+		return a.AudioID != "" && a.AudioID == b.AudioID
+	}
+	return a.Title == b.Title && artistLine(a) == artistLine(b)
+}
+
+// removeQueueSelected 移除队列页选中项，按 player.Queue 的既有策略处理当前项：
+// 停止播放并保留原下一首为待播项，UI 不能显示“无声但正在播放”。
+func (m *Model) removeQueueSelected() tea.Cmd {
+	if m.queue == nil || m.queue.Len() == 0 {
+		m.status = "队列为空 · 没有可移除的曲目"
+		return nil
+	}
+	st := m.contentState()
+	idx := st.sel
+	if idx < 0 || idx >= m.queue.Len() {
+		m.status = "没有选中的队列曲目"
+		return nil
+	}
+	curIdx := m.queue.Index()
+	songs := m.queue.List()
+	removed, ok := m.queue.Remove(idx)
+	if !ok {
+		m.status = "移除失败：曲目已变化 · 按 6 查看最新队列"
+		return nil
+	}
+	if idx == curIdx {
+		m.nowPlaying = ""
+		m.advancing = false
+		m.lastPlayer = player.PlayerState{}
+		m.clearMediaForSwitch()
+		if next, ok := m.queue.Current(); ok {
+			m.nowSong = next
+			m.status = "已移除当前曲目：" + songLabel(removed) + " · 下一首待播 · Enter/Space 播放"
+		} else {
+			m.nowSong = kugou.Song{}
+			m.status = "已移除当前曲目，队列已空 · 去每日推荐按 Enter 播放"
+		}
+	} else {
+		m.status = "已从队列移除：" + songLabel(removed)
+	}
+	_ = songs
+	m.clampContent(m.contentInnerHeight())
+	return m.ensureTick()
+}
+
+// jumpQueueSource 从队列页回到起播来源；没有来源时只给提示。
+func (m *Model) jumpQueueSource() tea.Cmd {
+	if m.queueSourcePage < PageDaily || m.queueSourcePage > PageAccount || m.queueSourcePage == PageQueue {
+		if m.queueSource == "" {
+			m.status = "队列还没有来源 · 从列表 Enter 起播后会记录"
+		} else {
+			m.status = "队列来源：" + m.queueSource
+		}
+		return nil
+	}
+	src := m.queueSourcePage
+	m.switchPage(src)
+	m.focus = FocusContent
+	m.setPageStatus()
+	m.status = "回到队列来源：" + m.queueSource
+	if src == PagePlaylists && m.queueSourceID != "" {
+		for _, pl := range m.playlists {
+			if pl.ID == m.queueSourceID {
+				return m.openPlaylist(pl)
+			}
+		}
+	}
+	return m.pageEntryCmd()
+}
+
+// openQueuePlaylistPicker 从队列页把选中曲目加入其他歌单。
+func (m *Model) openQueuePlaylistPicker() tea.Cmd {
+	song, ok := m.selectedSong()
+	if !ok {
+		m.status = "当前没有可加入歌单的曲目"
+		return nil
+	}
+	if m.api == nil {
+		m.status = "加入歌单需要登录 · F5 扫码"
+		return nil
+	}
+	if m.auth == authLoggedOut {
+		m.pushModal(newLoginModal("加入歌单需要登录。"))
+		m.status = "需要登录后才能加入歌单 · F5 扫码"
+		return nil
+	}
+	targets := m.pickerTargets()
+	if len(targets) == 0 {
+		m.status = "没有其他可加入的歌单 · 先在搜索页收藏歌单"
+		return nil
+	}
+	m.pushModal(Modal{
+		Kind:   ModalPlaylistPick,
+		Title:  "加入歌单",
+		Text:   songLabel(song),
+		Hash:   song.Hash,
+		Picker: 0,
+		Focus:  0,
+		Song:   song,
+	})
+	return nil
+}
+
+// queueStatus 生成播放队列页的状态文案。
+func (m *Model) queueStatus() {
+	n := 0
+	if m.queue != nil {
+		n = m.queue.Len()
+	}
+	if n == 0 {
+		m.status = "播放队列为空 · 去每日推荐按 Enter 播放 · / 搜索"
+		return
+	}
+	idx := -1
+	if m.queue != nil {
+		idx = m.queue.Index()
+	}
+	cur := "已播完"
+	if idx >= 0 && idx < n {
+		cur = fmt.Sprintf("第 %d 首", idx+1)
+	}
+	m.status = fmt.Sprintf("播放队列 · 共 %d 首 · 当前%s · Enter 播放 · x 移除 · a 下一首 · f 加入歌单 · g 来源", n, cur)
 }
 
 // toggleFavorite 乐观更新选中歌曲的收藏态，失败回滚并提示。

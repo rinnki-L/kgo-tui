@@ -76,6 +76,7 @@ func (m *Model) applySettings() {
 	}
 	m.settings = s
 	m.quality = qualityForSetting(s.Quality)
+	m.syncQueueShuffle()
 	if len(notes) > 0 {
 		m.settingsNote = strings.Join(notes, "；")
 	}
@@ -164,6 +165,7 @@ func (m *Model) adjustSettings(delta int) tea.Cmd {
 		return nil
 	case 2:
 		m.settings.Shuffle = !m.settings.Shuffle
+		m.syncQueueShuffle()
 		m.status = "随机播放：" + onOff(m.settings.Shuffle)
 	case 3:
 		mode := theme.ModeDark
@@ -202,8 +204,17 @@ func (m *Model) toggleShuffleShortcut() tea.Cmd {
 		return nil
 	}
 	m.settings.Shuffle = !m.settings.Shuffle
+	m.syncQueueShuffle()
 	m.status = "随机播放：" + onOff(m.settings.Shuffle)
 	return m.persistSettings()
+}
+
+// syncQueueShuffle 把设置里的随机开关同步到真实队列；关闭时恢复原序。
+func (m *Model) syncQueueShuffle() {
+	if m.queue == nil {
+		return
+	}
+	m.queue.SetShuffle(m.settings.Shuffle)
 }
 
 // cycleImageProtocolSetting 让全局 p 只写自动/关闭两种偏好并持久化。

@@ -27,6 +27,8 @@ func (m Model) pageTableLines(innerW, innerH int) []string {
 		return m.playlistTableLines(innerW, innerH)
 	case m.page == PageDaily || m.page == PageSearch:
 		return m.songTableLines(innerW, innerH, m.currentSongs())
+	case m.page == PageQueue:
+		return m.songTableLines(innerW, innerH, m.currentSongs())
 	default:
 		return m.listLines(innerW, innerH)
 	}
@@ -135,6 +137,11 @@ func songCols(innerW int) (titleW, artistW int) {
 
 func (m Model) playingMark(song kugou.Song, selected bool) string {
 	playing := m.nowPlaying != "" && song.Hash == m.nowPlaying
+	if !playing && m.page == PageQueue && m.queue != nil {
+		if cur, ok := m.queue.Current(); ok && sameSong(cur, song) {
+			playing = true
+		}
+	}
 	switch {
 	case selected && playing:
 		return "▸♪ "
@@ -187,6 +194,11 @@ func (m Model) songTableLines(innerW, innerH int, songs []kugou.Song) []string {
 		song := songs[idx]
 		selected := idx == st.sel
 		playing := m.nowPlaying != "" && song.Hash == m.nowPlaying
+		if !playing && m.page == PageQueue && m.queue != nil {
+			if cur, ok := m.queue.Current(); ok && sameSong(cur, song) {
+				playing = true
+			}
+		}
 		like := "♡"
 		if song.Liked {
 			like = "♥"
@@ -288,6 +300,15 @@ func (m Model) playlistsStateLines() []string {
 			"去搜索收藏一个 · / 搜索",
 			"1–8 切页 · ? 帮助",
 		}
+	}
+}
+
+// queueStateLines 是播放队列空态。
+func (m Model) queueStateLines() []string {
+	return []string{
+		"播放队列为空",
+		"去每日推荐按 Enter 播放 · / 搜索",
+		"1–8 切页 · ? 查看键位",
 	}
 }
 

@@ -88,6 +88,20 @@ func (m Model) hitRegions() hitTable {
 	if m.width <= 0 || m.height <= 0 {
 		return nil
 	}
+	if m.immersive {
+		sc := m.immersiveScene()
+		var hits hitTable
+		if sc.hasBar {
+			hits = append(hits, hitRegion{kind: hitProgress, x0: sc.barX, y0: sc.barY, w: sc.barW, h: 1})
+		}
+		if sc.playW > 0 {
+			hits = append(hits, hitRegion{kind: hitPlayPause, x0: sc.playX, y0: sc.playY, w: sc.playW, h: 1})
+		}
+		hits = append(hits, hitRegion{
+			kind: hitRightPane, x0: sc.coverX, y0: sc.coverY, w: sc.coverW, h: sc.coverH,
+		})
+		return hits
+	}
 	l := m.layout
 	var hits hitTable
 

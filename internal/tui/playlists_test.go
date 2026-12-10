@@ -149,11 +149,12 @@ func TestPlaylistPlayWholeUsesOriginalOrder(t *testing.T) {
 	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
 	m = execCmd(t, next, cmd)
 
-	if len(m.queue) != 2 || m.queueIdx != 1 {
-		t.Fatalf("队列 = %d 首 idx %d, want 2/1", len(m.queue), m.queueIdx)
+	songs := m.queue.List()
+	if m.queue.Len() != 2 || m.queue.Index() != 1 {
+		t.Fatalf("队列 = %d 首 idx %d, want 2/1", m.queue.Len(), m.queue.Index())
 	}
-	if m.queue[0].Hash != "g0-h0" || m.queue[1].Hash != "g0-h1" {
-		t.Fatalf("队列顺序 = %+v", m.queue)
+	if songs[0].Hash != "g0-h0" || songs[1].Hash != "g0-h1" {
+		t.Fatalf("队列顺序 = %+v", songs)
 	}
 	if !strings.Contains(m.queueSource, "测试歌单 01") {
 		t.Fatalf("队列来源 = %q", m.queueSource)

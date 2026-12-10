@@ -279,8 +279,8 @@ func TestEnterPlaysWithQueueContext(t *testing.T) {
 	if got := pb.recorded(); len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("起播顺序 = %v, want %v", got, want)
 	}
-	if len(m.queue) != 2 || m.queueIdx != 1 {
-		t.Fatalf("队列上下文 = %d 首 / 索引 %d, want 2 / 1", len(m.queue), m.queueIdx)
+	if m.queue.Len() != 2 || m.queue.Index() != 1 {
+		t.Fatalf("队列上下文 = %d 首 / 索引 %d, want 2 / 1", m.queue.Len(), m.queue.Index())
 	}
 	if m.queueSource != "每日推荐" {
 		t.Fatalf("队列来源 = %q, want 每日推荐", m.queueSource)
@@ -493,8 +493,9 @@ func TestInsertNextMovesExisting(t *testing.T) {
 	m = execCmd(t, next, cmd) // 播放第一首，队列 = 两首
 	m, _ = press(t, m, keyPress(tea.KeyDown, ""))
 	m, _ = press(t, m, keyPress('a', "a"))
-	if len(m.queue) != 2 || m.queue[1].Hash != "fake-hash-2" {
-		t.Fatalf("插入下一首后队列 = %+v", m.queue)
+	songs := m.queue.List()
+	if len(songs) != 2 || songs[1].Hash != "fake-hash-2" {
+		t.Fatalf("插入下一首后队列 = %+v", songs)
 	}
 	if !strings.Contains(m.status, "已插入下一首") {
 		t.Fatalf("状态 = %q", m.status)

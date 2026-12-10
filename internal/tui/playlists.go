@@ -492,7 +492,13 @@ func (m *Model) openPlaylistPicker() {
 func (m *Model) confirmPlaylistPick() tea.Cmd {
 	top := m.modals[len(m.modals)-1]
 	m.modals = m.modals[:len(m.modals)-1]
-	if top.Index < 0 || top.Index >= len(m.detailState.songs) || m.detailState.songs[top.Index].Hash != top.Hash {
+	var song kugou.Song
+	if top.Index >= 0 && top.Index < len(m.detailState.songs) && m.detailState.songs[top.Index].Hash == top.Hash {
+		song = m.detailState.songs[top.Index]
+	} else if top.Song.Hash != "" && top.Song.Hash == top.Hash {
+		// 从播放队列发起：曲目不在详情列表里，直接使用弹窗保存的曲目。
+		song = top.Song
+	} else {
 		m.status = "曲目已变化，加入歌单已取消"
 		return nil
 	}
@@ -506,11 +512,10 @@ func (m *Model) confirmPlaylistPick() tea.Cmd {
 		sel = 0
 	}
 	target := targets[sel]
-	if target.ID == m.detailState.playlist.ID {
+	if m.detail && target.ID == m.detailState.playlist.ID {
 		m.status = "不能把曲目加入当前歌单"
 		return nil
 	}
-	song := m.detailState.songs[top.Index]
 	m.status = "正在加入歌单「" + target.Name + "」…"
 	return addSongCmd(m.api, target, song)
 }

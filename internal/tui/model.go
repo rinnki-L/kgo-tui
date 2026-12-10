@@ -2,11 +2,13 @@ package tui
 
 import (
 	"fmt"
+	"image"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/rinnki-L/kgo-tui/internal/config"
+	"github.com/rinnki-L/kgo-tui/internal/imagecache"
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
 	"github.com/rinnki-L/kgo-tui/internal/player"
 	"github.com/rinnki-L/kgo-tui/internal/theme"
@@ -90,18 +92,48 @@ const (
 type Modal struct {
 	Kind   ModalKind
 	Title  string
-	Text   string // 搜索关键词缓冲 / 操作对象说明
-	Cursor int    // 光标在 []rune(Text) 中的位置
-	Focus  int    // 0/1 按钮焦点；退出确认 0 取消 1 退出
-	Index  int    // 歌单目标曲目下标
-	Hash   string // 歌单目标曲目 Hash，用于确认时定位
-	Picker int    // 歌单选择弹窗的当前项
+	Text   string     // 搜索关键词缓冲 / 操作对象说明
+	Cursor int        // 光标在 []rune(Text) 中的位置
+	Focus  int        // 0/1 按钮焦点；退出确认 0 取消 1 退出
+	Index  int        // 歌单目标曲目下标
+	Hash   string     // 歌单目标曲目 Hash，用于确认时定位
+	Picker int        // 歌单选择弹窗的当前项
+	Song   kugou.Song // 队列页加入歌单时的来源曲目（Index 不适用）
 }
 
 // contentState 是一页内容区的选中与滚动位置，切页/返回时按页保留。
 type contentState struct {
 	sel    int
 	scroll int
+}
+
+// lyricState 是当前曲目的歌词数据与加载态，只由 Update 写。
+type lyricState struct {
+	key     string // hash + album_audio_id，用于丢弃过期回包
+	lines   []kugou.LyricLine
+	loading bool
+	err     error
+	mode    lyricMode
+}
+
+// lyricMode 是歌词显示模式，v1 只保证原文。
+type lyricMode int
+
+const (
+	lyricOriginal lyricMode = iota
+	lyricTranslation
+	lyricRoman
+	lyricCombined
+)
+
+// coverState 是右侧栏/沉浸页共用的封面图与目标像素尺寸。
+type coverState struct {
+	key     string
+	url     string
+	img     image.Image
+	w, h    int
+	loading bool
+	err     error
 }
 
 // backEntry 是返回栈的一帧，记录来源页与内容区位置（docs/ui-ux.md §9）。
@@ -166,6 +198,29 @@ func WithSettingsStore(store SettingsStore) Option {
 	}
 }
 
+// WithQueue 注入播放队列，供测试观察真实队列推进；默认由 New 创建空队列。
+func WithQueue(q *player.Queue) Option {
+	return func(m *Model) {
+		if q != nil {
+			m.queue = q
+		}
+	}
+}
+
+// WithQueueSource 注入取链函数。未注入时队列用 API + 当前音质取链。
+func WithQueueSource(fn player.SourceFunc) Option {
+	return func(m *Model) {
+		m.queueSourceFn = fn
+	}
+}
+
+// WithImageCache 注入封面缓存；传 nil 关闭封面加载，测试与无图片环境可用。
+func WithImageCache(cache *imagecache.Cache) Option {
+	return func(m *Model) {
+		m.imageCache = cache
+	}
+}
+
 // Model 是 Bubble Tea 的唯一 UI 状态持有者。
 type Model struct {
 	width, height int
@@ -220,13 +275,28 @@ type Model struct {
 	settingsCursor  int
 	settingsSaving  bool
 
-	// 播放队列上下文：从列表/搜索起播时记录来源与顺序。
-	queue       []kugou.Song
-	queueIdx    int
-	queueSource string
-	playGen     uint64
-	nowPlaying  string     // 正在播放曲目的 Hash，用于列表 ♪ 标记
-	nowSong     kugou.Song // 正在播放曲目，供播放栏与右侧栏展示
+	// 播放队列上下文：来源与真实 player.Queue；nowPlaying 用于列表 ♪ 标记。
+	queue           *player.Queue
+	queueSource     string
+	queueSourcePage Page
+	queueSourceID   string // 歌单详情来源的 playlist ID
+	queueSourceFn   player.SourceFunc
+	playGen         uint64
+	nowPlaying      string     // 正在播放曲目的 Hash；空表示尚未真正起播
+	nowSong         kugou.Song // 正在播放曲目，供播放栏与右侧栏展示
+
+	// 播放器上一帧快照，用于识别自然播完；advancing 防止同一次结束重复推进。
+	lastPlayer player.PlayerState
+	advancing  bool
+
+	// 歌词与封面：异步加载、按代次丢弃过期结果。
+	lyric    lyricState
+	lyrics   map[string][]kugou.LyricLine
+	lyricGen uint64
+	cover    coverState
+	coverGen uint64
+
+	imageCache *imagecache.Cache
 
 	// 双击判定：同一坐标、间隔 ≤420ms（docs/ui-ux.md §11）。
 	lastClickX, lastClickY int
@@ -252,7 +322,10 @@ func New(pb player.Playback, opts ...Option) Model {
 		playback: pb,
 		quality:  kugou.Quality320,
 		status:   "骨架就绪 · 按 1–8 切页 · ? 帮助 · q 退出",
+		queue:    player.NewQueue(),
+		lyrics:   map[string][]kugou.LyricLine{},
 	}
+	m.imageCache = imagecache.New(imagecache.Options{})
 	m.styles = m.theme.Styles()
 	for _, opt := range opts {
 		opt(&m)
@@ -467,6 +540,9 @@ func (m *Model) setPageStatus() {
 		default:
 			m.status = fmt.Sprintf("我的歌单 · 共 %d 个 · Enter 打开 · r 刷新", len(m.playlists))
 		}
+		return
+	case m.page == PageQueue:
+		m.queueStatus()
 		return
 	case m.page == PageSettings:
 		m.settingsEnterStatus()

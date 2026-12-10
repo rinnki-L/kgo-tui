@@ -20,7 +20,7 @@ func (m Model) View() tea.View {
 	case m.width <= 0 || m.height <= 0:
 		content = "kgo-tui 正在获取终端尺寸…"
 	case m.immersive:
-		content = m.renderImmersive()
+		content = m.renderImmersiveScene()
 	default:
 		content = m.renderLayout()
 	}
@@ -29,6 +29,7 @@ func (m Model) View() tea.View {
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = "kgo-tui"
+	v.Images = m.viewImages()
 
 	if mod, ok := m.topModal(); ok {
 		if m.width > 0 && m.height > 0 {
@@ -128,6 +129,10 @@ func (m Model) renderContent(h int) string {
 		} else if n := len(m.playlists); n > 0 {
 			title += fmt.Sprintf(" · 共 %d 个", n)
 		}
+	case PageQueue:
+		if n := m.listCount(); n > 0 {
+			title += fmt.Sprintf(" · 共 %d 首", n)
+		}
 	}
 
 	lines := m.contentLines(innerW, innerH)
@@ -148,6 +153,8 @@ func (m Model) contentLines(innerW, innerH int) []string {
 		return m.searchStateLines()
 	case m.page == PagePlaylists:
 		return m.playlistsStateLines()
+	case m.page == PageQueue:
+		return m.queueStateLines()
 	case m.page == PageSettings:
 		return m.settingsLines(innerW, innerH)
 	case m.page == PageAccount:
@@ -247,7 +254,7 @@ func (m Model) renderRight(h int) string {
 		hint = "网络不足，等待恢复"
 	case player.StatusError:
 		state = "播放失败"
-		hint = "Enter 重试 · n 换一首（待接入）"
+		hint = "Enter 重试 · n 下一首"
 	}
 
 	title := "未在播放"
@@ -273,9 +280,14 @@ func (m Model) renderRight(h int) string {
 
 	lines := []string{
 		"",
-		"  ╭────────╮",
-		"  │ ♪ 封面 │",
-		"  ╰────────╯",
+	}
+	lines = append(lines, m.coverPlaceholder(rightCoverW, rightCoverH)...)
+	if m.cover.err != nil {
+		lines = append(lines, m.styles.Error.Render(fit("封面加载失败 · i 后按 r 重试", innerW)))
+	} else if m.cover.loading {
+		lines = append(lines, m.styles.Faint.Render(fit("封面加载中…", innerW)))
+	}
+	lines = append(lines,
 		"",
 		m.styles.Bold.Render(fit(title, max(1, innerW-2))),
 		m.styles.Muted.Render(fit(artist, max(1, innerW-2))),
@@ -287,12 +299,25 @@ func (m Model) renderRight(h int) string {
 		"",
 		m.styles.Faint.Render(strings.Repeat("─", max(0, innerW-2))),
 		"",
-		m.styles.Muted.Render("歌词"),
-		m.styles.Faint.Render("暂无歌词 · 歌词窗口待接线"),
-		"",
-		m.styles.Faint.Render("双击右侧栏 / i 进入沉浸页"),
+		m.styles.Muted.Render("歌词 · "+m.lyricModeName()),
+	)
+
+	if lyricLines := m.lyricLoadingLines(innerW, 2); lyricLines != nil {
+		lines = append(lines, lyricLines...)
+	} else if line, _, ok := m.currentLyricLine(st.Position); ok {
+		lines = append(lines, fit(m.renderLyricLine(line, st.Position, true), innerW))
+		if line.Translation != "" && m.lyric.mode == lyricCombined {
+			lines = append(lines, m.styles.Faint.Render(fit(line.Translation, innerW)))
+		}
+	} else {
+		lines = append(lines, m.styles.Faint.Render(fit("暂无歌词", innerW)))
 	}
-	return m.panel(w, h, "正在播放", false, placeLines(lines, innerW, innerH, true))
+
+	if bar := drawSpectrum(innerW, spectrumValues(m.playback)); bar != "" {
+		lines = append(lines, "", m.styles.Accent.Render(fit(bar, innerW)))
+	}
+	lines = append(lines, "", m.styles.Faint.Render("双击右侧栏 / i 进入沉浸页"))
+	return m.panel(w, h, "正在播放", false, placeLines(lines, innerW, innerH, false))
 }
 
 func (m Model) renderBottom() string {
@@ -666,27 +691,7 @@ func (m Model) modalTopBorder(border, titleStyle lipgloss.Style, innerW int, tit
 }
 
 func (m Model) renderImmersive() string {
-	w, h := m.width, m.height
-	if w <= 0 || h <= 0 {
-		return ""
-	}
-	st := playerState(m.playback)
-	barW := clampInt(w/2, 12, 40)
-	lines := []string{
-		m.styles.AccentBold.Render("沉浸播放页"),
-		m.styles.Bold.Render("示例曲目（假数据）"),
-		m.styles.Muted.Render("示例歌手 · 示例专辑"),
-		"",
-		"",
-		"♪ 暂无歌词（壳层）",
-		"",
-		"",
-		fmtTime(st.Position) + " " + progressBar(barW, st.Position, st.Duration) + " " + fmtTime(st.Duration),
-		m.styles.Faint.Render("频谱：假实现全零，无声卡可跑通"),
-		"",
-		m.styles.Muted.Render("i / Esc / q 退出    Space 播放/暂停    ? 帮助"),
-	}
-	return fitScreen(placeLines(lines, w, h, true), w, h)
+	return m.renderImmersiveScene()
 }
 
 // ---- 渲染工具 ----
