@@ -226,6 +226,14 @@ func WithQRExportDir(dir string) Option {
 	}
 }
 
+// WithErrorLogger 注入脱敏错误日志（通常由宿主接到运行日志）。设置读写失败
+// 时原始错误只走这里，界面仅显示固定中文原因。
+func WithErrorLogger(logf func(format string, args ...any)) Option {
+	return func(m *Model) {
+		m.logError = logf
+	}
+}
+
 // SettingsStore 是设置页读写偏好的窄接口，由 config 的读写函数实现。
 // TUI 只依赖这两个方法，测试可注入内存或失败实现。
 type SettingsStore interface {
@@ -253,6 +261,9 @@ func WithSettingsStore(store SettingsStore) Option {
 		}
 		loaded, err := store.Load()
 		m.settingsLoadErr = err
+		if err != nil {
+			m.logErrorf("设置读取失败: %v", err)
+		}
 		m.settings = loaded.Normalize()
 		m.applySettings()
 	}
@@ -375,6 +386,7 @@ type Model struct {
 	settingsStore   SettingsStore
 	settingsLoadErr error
 	settingsNote    string
+	logError        func(format string, args ...any)
 	settingsCursor  int
 	settingsSaving  bool
 	settingsDirty   bool   // 保存期间又有改动；完成后再补一次保存

@@ -74,12 +74,18 @@ func run() int {
 func tuiOptions(a *app) []tui.Option {
 	opts := []tui.Option{
 		tui.WithTheme(a.Theme),
+	}
+	// 日志先于设置存储注入：设置读取失败时原始错误只进脱敏日志。
+	if a.Logger != nil {
+		opts = append(opts, tui.WithErrorLogger(a.Logger.logf))
+	}
+	opts = append(opts,
 		tui.WithSettingsStore(a.Store),
 		tui.WithImageCache(a.Cache),
 		tui.WithVolume(a.Volume),
 		tui.WithAuthState(a.Authenticated),
 		tui.WithQRExportDir(a.Paths.CacheDir),
-	}
+	)
 	if a.History != nil {
 		opts = append(opts, tui.WithHistoryStore(a.History))
 	}

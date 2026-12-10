@@ -383,7 +383,8 @@ func (m *Model) onSettingsSavedMsg(msg settingsSavedMsg) tea.Cmd {
 	m.settingsSaving = false
 	if msg.err != nil {
 		m.settingsDirty = false
-		// 原始错误可能含路径/系统文案，只留在内部字段，不上屏。
+		// 原始错误可能含路径/系统文案，只进脱敏日志，不上屏。
+		m.logErrorf("设置保存失败: %v", msg.err)
 		m.settingsNote = "设置保存失败 · 请检查配置目录权限后重试"
 		m.status = m.settingsNote
 		return nil
@@ -404,6 +405,13 @@ func (m *Model) onSettingsSavedMsg(msg settingsSavedMsg) tea.Cmd {
 	return nil
 }
 
+func (m *Model) logErrorf(format string, args ...any) {
+	if m.logError == nil {
+		return
+	}
+	m.logError(format, args...)
+}
+
 func onOff(v bool) string {
 	if v {
 		return "开"
@@ -421,7 +429,7 @@ func themeLabel(v string) string {
 // settingsEnterStatus 是进入设置页时的状态文案。
 func (m *Model) settingsEnterStatus() {
 	if m.settingsLoadErr != nil {
-		// 原始错误可能含路径/系统文案，只留在内部字段，不上屏。
+		// 原始错误可能含路径/系统文案，只进脱敏日志，不上屏。
 		m.status = "设置读取失败，已用默认值 · 请检查配置目录权限后重试 · ↑/↓ 选项"
 		return
 	}

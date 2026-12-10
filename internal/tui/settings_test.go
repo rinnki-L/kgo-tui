@@ -82,9 +82,10 @@ func TestSettingsPersistAndReload(t *testing.T) {
 	}
 }
 
-func newSizedWithStore(t *testing.T, w, h int, opt Option) Model {
+func newSizedWithStore(t *testing.T, w, h int, opts ...Option) Model {
 	t.Helper()
-	m := New(player.NewFake(), WithAPI(newWaveAPI(1, 1)), opt)
+	all := append([]Option{WithAPI(newWaveAPI(1, 1))}, opts...)
+	m := New(player.NewFake(), all...)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: h})
 	return next.(Model)
 }
@@ -158,7 +159,11 @@ func TestSettingsLyricsOnlyText(t *testing.T) {
 
 func TestSettingsSaveFailureVisible(t *testing.T) {
 	store := &staticStore{load: config.DefaultSettings(), saveErr: errors.New("disk full")}
-	m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(store)))
+	var logged []string
+	logger := WithErrorLogger(func(format string, args ...any) {
+		logged = append(logged, fmt.Sprintf(format, args...))
+	})
+	m := openSettings(t, newSizedWithStore(t, 120, 40, logger, WithSettingsStore(store)))
 	m = settingsCursorTo(t, m, 2)
 	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
 	m = execCmd(t, next, cmd)
@@ -171,16 +176,26 @@ func TestSettingsSaveFailureVisible(t *testing.T) {
 	if m.settingsNote == "" {
 		t.Fatal("保存失败应留在设置页提示中")
 	}
+	if len(logged) == 0 || !strings.Contains(strings.Join(logged, "\n"), "disk full") {
+		t.Fatalf("原始错误应进入脱敏日志：%v", logged)
+	}
 }
 
 func TestSettingsLoadFailureFixedMessage(t *testing.T) {
 	store := &staticStore{load: config.DefaultSettings(), loadErr: errors.New("permission denied: /home/u/.config")}
-	m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(store)))
+	var logged []string
+	logger := WithErrorLogger(func(format string, args ...any) {
+		logged = append(logged, fmt.Sprintf(format, args...))
+	})
+	m := openSettings(t, newSizedWithStore(t, 120, 40, logger, WithSettingsStore(store)))
 	if !strings.Contains(m.status, "设置读取失败") || !strings.Contains(m.status, "请检查配置目录权限后重试") {
 		t.Fatalf("读取失败未给出下一步：%q", m.status)
 	}
 	if strings.Contains(m.status, "permission denied") || strings.Contains(m.status, ".config") {
 		t.Fatalf("读取失败不应回显原始错误或路径：%q", m.status)
+	}
+	if len(logged) == 0 || !strings.Contains(strings.Join(logged, "\n"), "permission denied") {
+		t.Fatalf("原始读取错误应进入脱敏日志：%v", logged)
 	}
 }
 
