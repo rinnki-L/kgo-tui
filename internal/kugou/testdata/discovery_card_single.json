@@ -1,0 +1,23 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "card_info": {
+      "card_id": 3004,
+      "card_title": "小众宝藏佳作",
+      "display_style": 2
+    },
+    "song_list": [
+      {
+        "filename": "宝藏歌手 - 小路",
+        "songname": "小路",
+        "author_name": "宝藏歌手",
+        "hash": "44444444444444444444444444444444",
+        "album_audio_id": 2401,
+        "album_id": 3401,
+        "album_name": "小路专辑",
+        "timelen": "182"
+      }
+    ]
+  }
+}

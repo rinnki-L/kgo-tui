@@ -1,0 +1,14 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "rankid": 8888,
+    "rankname": "酷狗TOP500",
+    "intro": "每日更新",
+    "imgurl": "https://imge.kugou.com/rank/{size}/8888.jpg",
+    "bannerurl": "https://imge.kugou.com/banner/{size}/8888.jpg",
+    "update_frequency": "每天",
+    "ranktype": 2,
+    "classify": 1
+  }
+}

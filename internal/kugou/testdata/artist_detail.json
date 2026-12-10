@@ -1,0 +1,14 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "author_id": 6539,
+    "author_name": "示例歌手",
+    "sizable_avatar": "https://imge.kugou.com/avatar/示例.jpg",
+    "intro": "示例歌手简介",
+    "album_count": 5,
+    "audio_count": 100,
+    "fansnums": 12345,
+    "identity": "歌手"
+  }
+}

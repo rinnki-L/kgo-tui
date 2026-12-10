@@ -1,0 +1,24 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "card_rank": ["3101", "3001", "3103"],
+    "responses": [
+      {
+        "module": "y_song_module_1",
+        "status": 1,
+        "body": "{\"status\":1,\"error_code\":0,\"data\":{\"card_info\":{\"card_id\":3001,\"card_title\":\"私人专属好歌\",\"card_desc\":\"按你口味挑的\",\"display_style\":1},\"song_list\":[{\"filename\":\"示例歌手 - 夜色\",\"songname\":\"夜色\",\"author_name\":\"示例歌手\",\"hash\":\"0123456789abcdef0123456789abcdef\",\"album_audio_id\":2001,\"album_id\":3001,\"album_name\":\"示例专辑\",\"timelen\":215000,\"album_info\":{\"sizable_cover\":\"https://imge.kugou.com/stdmusic/{size}/示例封面.jpg\"}}]}}"
+      },
+      {
+        "module": "y_hot",
+        "status": 1,
+        "body": "{\"status\":1,\"data\":{\"card_info\":{\"card_id\":3101,\"card_title\":\"概念er新推\"},\"song_list\":[{\"filename\":\"新人 - 第一首\",\"songname\":\"第一首\",\"author_name\":\"新人\",\"hash\":\"11111111111111111111111111111111\",\"album_audio_id\":2101,\"album_id\":3101}]}}"
+      },
+      {
+        "module": "y_style",
+        "status": 1,
+        "body": "{\"status\":1,\"data\":{\"card_info\":{\"card_id\":3103,\"card_title\":\"曲风盲盒·随机心动\"},\"tag_list\":[{\"label_id\":7,\"label_name\":\"摇滚\",\"label_desc\":\"走路带风\",\"cover_pic\":\"https://imge.kugou.com/tag/{size}/摇滚.jpg\",\"top_cover_pic\":\"https://imge.kugou.com/top/{size}/摇滚.jpg\",\"song_list\":[{\"song\":{\"filename\":\"乐队 - 摇滚吧\",\"songname\":\"摇滚吧\",\"author_name\":\"乐队\",\"hash\":\"22222222222222222222222222222222\",\"album_audio_id\":2201,\"album_id\":3201,\"hash_320\":\"33333333333333333333333333333333\"}}]}]}}"
+      }
+    ]
+  }
+}

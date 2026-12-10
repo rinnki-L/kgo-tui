@@ -1,0 +1,35 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "info": [
+      {
+        "rankid": 100,
+        "rankname": "特色榜",
+        "children": [
+          {
+            "rankid": 8888,
+            "rankname": "酷狗TOP500",
+            "intro": "每日更新",
+            "imgurl": "https://imge.kugou.com/rank/{size}/8888.jpg",
+            "update_frequency": "每天",
+            "song_total": 500,
+            "ranktype": 2,
+            "classify": 1,
+            "songinfo": [
+              {"filename": "一 - 第一首", "songname": "第一首", "singername": "一", "hash": "11111111111111111111111111111111", "album_id": 1},
+              {"filename": "二 - 第二首", "songname": "第二首", "singername": "二", "hash": "22222222222222222222222222222222", "album_id": 2},
+              {"filename": "三 - 第三首", "songname": "第三首", "singername": "三", "hash": "33333333333333333333333333333333", "album_id": 3},
+              {"filename": "四 - 第四首", "songname": "第四首", "singername": "四", "hash": "44444444444444444444444444444444", "album_id": 4}
+            ]
+          },
+          {
+            "rank_id": 9999,
+            "rank_name": "酷狗飙升榜",
+            "songinfo": [{"songname": "飙升一", "singername": "甲", "hash": "55555555555555555555555555555555", "album_id": 5}]
+          }
+        ]
+      }
+    ]
+  }
+}

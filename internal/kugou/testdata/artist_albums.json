@@ -1,0 +1,11 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "total": 40,
+    "albums": [
+      {"album_id": 6001, "album_name": "专辑甲", "publish_date": "2024-01-02", "sizable_cover": "https://imge.kugou.com/album/{size}/6001.jpg", "authors": [{"author_id": 6539, "author_name": "示例歌手"}]},
+      {"albumid": 6002, "albumname": "专辑乙", "publish_date": "2023-05-06", "img": "https://imge.kugou.com/album/{size}/6002.jpg", "author_name": "示例歌手、另一位"}
+    ]
+  }
+}

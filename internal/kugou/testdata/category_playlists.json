@@ -1,0 +1,11 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "total": 45,
+    "special_list": [
+      {"specialid": 11, "gid": "gid-11", "specialname": "通勤歌单", "img": "https://imge.kugou.com/special/{size}/11.jpg", "nickname": "小编", "song_count": 20},
+      {"specialid": 12, "specialname": "夜晚歌单", "img": "https://imge.kugou.com/special/{size}/12.jpg", "nickname": "用户", "collect_count": 9}
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "list": [
+      {"tag_id": 0, "tag_name": "推荐"},
+      {"tagid": 2, "tag_name": "流行", "intro": "热门流行", "img": "https://imge.kugou.com/special/{size}/流行.jpg", "song_count": 42}
+    ]
+  }
+}

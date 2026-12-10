@@ -1,0 +1,22 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "total": 50,
+    "songlist": [
+      {
+        "album_audio_id": 7001,
+        "album_id": 8001,
+        "audio_info": {"hash_128": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "hash_320": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "duration": 190000},
+        "base": {"songname": "榜单一", "author_name": "歌手甲", "album_name": "专辑甲"},
+        "album_info": {"album_id": 8001, "album_name": "专辑甲", "sizable_cover": "https://imge.kugou.com/album/{size}/8001.jpg"}
+      },
+      {
+        "album_audio_id": 7002,
+        "album_id": 8002,
+        "audio_info": {"hash_128": "cccccccccccccccccccccccccccccccc", "duration": 175000},
+        "base": {"songname": "榜单二", "author_name": "歌手乙", "album_name": "专辑乙"}
+      }
+    ]
+  }
+}

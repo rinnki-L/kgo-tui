@@ -1,0 +1,23 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "total": 45,
+    "songs": [
+      {
+        "album_audio_id": 5001,
+        "album_id": 6001,
+        "audio_info": {"hash_128": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "hash_320": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "hash_flac": "cccccccccccccccccccccccccccccccc", "duration": 201000},
+        "base": {"songname": "歌手第一首", "author_name": "示例歌手", "album_name": "专辑甲"},
+        "album_info": {"album_id": 6001, "album_name": "专辑甲", "sizable_cover": "https://imge.kugou.com/album/{size}/6001.jpg"},
+        "authors": [{"author_id": 6539, "author_name": "示例歌手"}]
+      },
+      {
+        "album_audio_id": 5002,
+        "album_id": 6001,
+        "audio_info": {"hash_128": "dddddddddddddddddddddddddddddddd", "duration": 180000},
+        "base": {"songname": "歌手第二首", "author_name": "示例歌手", "album_name": "专辑甲"}
+      }
+    ]
+  }
+}

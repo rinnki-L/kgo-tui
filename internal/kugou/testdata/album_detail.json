@@ -1,0 +1,16 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": [
+    {
+      "album_id": 6001,
+      "album_name": "专辑甲",
+      "publish_date": "2024-01-02",
+      "sizable_cover": "https://imge.kugou.com/album/{size}/6001.jpg",
+      "intro": "专辑介绍",
+      "language": "国语",
+      "heat": 99,
+      "authors": [{"author_id": 6539, "author_name": "示例歌手"}]
+    }
+  ]
+}
