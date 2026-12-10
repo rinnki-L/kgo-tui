@@ -3,6 +3,7 @@ package player
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -13,13 +14,15 @@ import (
 	"github.com/gopxl/beep/v2"
 	"github.com/gopxl/beep/v2/flac"
 	"github.com/gopxl/beep/v2/mp3"
+	"github.com/gopxl/beep/v2/vorbis"
+	"github.com/gopxl/beep/v2/wav"
 
 	"github.com/rinnki-L/kgo-tui/internal/audio"
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
 )
 
-// Engine 是纯 Go 的在线播放实现：HTTP Range 流 → MP3/FLAC 解码 → 重采样 →
-// audio.Sink，并在解码侧抽样驱动频谱。
+// Engine 是纯 Go 的在线播放实现：HTTP Range 流 → MP3/FLAC/OGG-Vorbis/WAV 解码 →
+// 重采样 → audio.Sink，并在解码侧抽样驱动频谱。
 //
 // 并发与快照设计：
 //   - mu 保护状态机字段（status/err/duration/session/playing）；UI 线程只做
@@ -205,6 +208,14 @@ func (e *Engine) Load(ctx context.Context, src kugou.AudioSource) error {
 	}
 	s.decoder = decoder
 	s.format = format
+	// ogg/wav 的时长由解码后的样本数精确得出：探测阶段只读取容器头，
+	// 不必为取流尾 granule position 而等待整首下载。
+	if info.kind == "ogg" || info.kind == "wav" {
+		if format.SampleRate > 0 && decoder.Len() > 0 {
+			info.duration = time.Duration(decoder.Len()) * time.Second / time.Duration(format.SampleRate)
+			s.info = info
+		}
+	}
 	s.resample = beep.Resample(3, format.SampleRate, beep.SampleRate(e.sink.Format().SampleRate), decoder)
 
 	e.mu.Lock()
@@ -629,7 +640,7 @@ func (e *Engine) finish(s *playSession) {
 	e.bufferNs.Store(int64(dur))
 }
 
-// doSeek 按格式选择本地重定位（FLAC 帧表）或重连 + 对齐（MP3）。
+// doSeek 按格式选择本地重定位（FLAC/OGG/WAV 帧级）或重连 + 对齐（MP3）。
 func (e *Engine) doSeek(s *playSession, target time.Duration) error {
 	if target < 0 {
 		target = 0
@@ -643,7 +654,8 @@ func (e *Engine) doSeek(s *playSession, target time.Duration) error {
 
 	var err error
 	switch s.info.kind {
-	case "flac":
+	case "flac", "ogg", "wav":
+		// 这三种解码器都支持按样本帧精确定位，无需重连。
 		sample := int(target.Seconds() * float64(s.format.SampleRate))
 		err = s.decoder.Seek(sample)
 		if err == nil {
@@ -746,6 +758,18 @@ func openDecoder(s *byteStream, info mediaInfo) (beep.StreamSeekCloser, beep.For
 		return flac.Decode(s)
 	case "mp3":
 		return mp3.Decode(readOnly{r: s})
+	case "ogg":
+		d, f, err := vorbis.Decode(s)
+		if err != nil {
+			return nil, beep.Format{}, fmt.Errorf("player: OGG/Vorbis 解码失败: %w", err)
+		}
+		return d, f, nil
+	case "wav":
+		d, f, err := wav.Decode(s)
+		if err != nil {
+			return nil, beep.Format{}, fmt.Errorf("player: WAV 解码失败: %w", err)
+		}
+		return d, f, nil
 	default:
 		return nil, beep.Format{}, ErrUnsupportedFormat
 	}

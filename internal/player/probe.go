@@ -1,15 +1,17 @@
 package player
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 )
 
 // mediaInfo 是从文件头探出的播放所需元数据。
 type mediaInfo struct {
-	kind       string // "mp3" / "flac"
+	kind       string // "mp3" / "flac" / "ogg" / "wav"
 	sampleRate int
 	channels   int
 	duration   time.Duration
@@ -36,6 +38,9 @@ func probe(s *byteStream, hint string) (mediaInfo, error) {
 	if _, err := io.ReadFull(s, head[:]); err != nil {
 		return mediaInfo{}, fmt.Errorf("player: 读取音频头失败: %w", err)
 	}
+	// hint 来自取链的明文扩展名，也可能是 Content-Type；统一归一化后匹配。
+	// 文件头探测始终优先，hint 只作为头部不明显时的兜底。
+	hint = strings.ToLower(strings.TrimSpace(hint))
 	var (
 		info mediaInfo
 		err  error
@@ -45,10 +50,18 @@ func probe(s *byteStream, hint string) (mediaInfo, error) {
 		info, err = probeFLAC(s)
 	case string(head[:3]) == "ID3" || (head[0] == 0xFF && head[1]&0xE0 == 0xE0):
 		info, err = probeMP3(s)
-	case hint == "flac":
+	case string(head[:]) == "OggS":
+		info, err = probeOgg(s)
+	case string(head[:]) == "RIFF":
+		info, err = probeWAV(s)
+	case hint == "flac" || hint == "audio/flac":
 		info, err = probeFLAC(s)
-	case hint == "mp3":
+	case hint == "mp3" || hint == "audio/mpeg":
 		info, err = probeMP3(s)
+	case hint == "ogg" || hint == "oga" || hint == "vorbis" || hint == "audio/ogg" || hint == "audio/vorbis":
+		info, err = probeOgg(s)
+	case hint == "wav" || hint == "wave" || hint == "x-wav" || hint == "audio/wav" || hint == "audio/x-wav" || hint == "audio/wave" || hint == "audio/vnd.wave":
+		info, err = probeWAV(s)
 	default:
 		return mediaInfo{}, ErrUnsupportedFormat
 	}
@@ -99,6 +112,115 @@ func probeFLAC(s *byteStream) (mediaInfo, error) {
 			return mediaInfo{}, ErrUnsupportedFormat
 		}
 	}
+}
+
+// probeOgg 从首个 Ogg 页里的 Vorbis 标识头读取采样率与声道数。
+// 时长不在这里算：那需要扫到流尾取最后一个页面的 granule position，
+// 对在线流会等整首下载完；改由 Load 在 openDecoder 后用样本数精确得出。
+func probeOgg(s *byteStream) (mediaInfo, error) {
+	if _, err := s.Seek(0, io.SeekStart); err != nil {
+		return mediaInfo{}, err
+	}
+	buf := make([]byte, 512)
+	n, err := io.ReadFull(s, buf)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return mediaInfo{}, fmt.Errorf("player: 读取 OGG 标识头失败: %w", err)
+	}
+	buf = buf[:n]
+	idx := bytes.Index(buf, []byte("vorbis"))
+	// "vorbis" 之后依次是 4 字节版本、1 字节声道、4 字节采样率（小端）。
+	if idx < 0 || idx+15 > len(buf) {
+		return mediaInfo{}, fmt.Errorf("player: 缺少 Vorbis 标识头: %w", ErrUnsupportedFormat)
+	}
+	channels := int(buf[idx+10])
+	if channels > 2 {
+		channels = 2 // beep 的 vorbis 解码器同样把多声道夹到 2
+	}
+	rate := int(binary.LittleEndian.Uint32(buf[idx+11 : idx+15]))
+	return mediaInfo{kind: "ogg", sampleRate: rate, channels: channels}, nil
+}
+
+// probeWAV 解析 RIFF/WAVE 的 fmt 与 data 块，得到采样率、声道与精确时长。
+func probeWAV(s *byteStream) (mediaInfo, error) {
+	if _, err := s.Seek(8, io.SeekStart); err != nil {
+		return mediaInfo{}, err
+	}
+	var wave [4]byte
+	if _, err := io.ReadFull(s, wave[:]); err != nil {
+		return mediaInfo{}, fmt.Errorf("player: 读取 WAVE 容器头失败: %w", err)
+	}
+	if string(wave[:]) != "WAVE" {
+		return mediaInfo{}, fmt.Errorf("player: 不是 WAVE 容器: %w", ErrUnsupportedFormat)
+	}
+
+	var (
+		info       mediaInfo
+		byteRate   uint32
+		blockAlign uint16
+		dataSize   uint32
+		haveFmt    bool
+		haveData   bool
+	)
+	for !haveFmt || !haveData {
+		var id [4]byte
+		if _, err := io.ReadFull(s, id[:]); err != nil {
+			return mediaInfo{}, fmt.Errorf("player: 读取 WAVE 块头失败: %w", err)
+		}
+		var size uint32
+		if err := binary.Read(s, binary.LittleEndian, &size); err != nil {
+			return mediaInfo{}, fmt.Errorf("player: 读取 WAVE 块长度失败: %w", err)
+		}
+		switch string(id[:]) {
+		case "fmt ":
+			if size < 16 {
+				return mediaInfo{}, fmt.Errorf("player: WAVE fmt 块过短: %w", ErrUnsupportedFormat)
+			}
+			var body [16]byte
+			if _, err := io.ReadFull(s, body[:]); err != nil {
+				return mediaInfo{}, fmt.Errorf("player: 读取 WAVE fmt 块失败: %w", err)
+			}
+			tag := binary.LittleEndian.Uint16(body[0:2])
+			if tag != 1 && tag != 0xFFFE { // PCM / WAVEFORMATEXTENSIBLE
+				return mediaInfo{}, fmt.Errorf("player: 不支持的 WAVE 编码 %d: %w", tag, ErrUnsupportedFormat)
+			}
+			info.channels = int(binary.LittleEndian.Uint16(body[2:4]))
+			info.sampleRate = int(binary.LittleEndian.Uint32(body[4:8]))
+			byteRate = binary.LittleEndian.Uint32(body[8:12])
+			blockAlign = binary.LittleEndian.Uint16(body[12:14])
+			haveFmt = true
+			if size > 16 {
+				if _, err := s.Seek(int64(size-16), io.SeekCurrent); err != nil {
+					return mediaInfo{}, err
+				}
+			}
+		case "data":
+			dataSize = size
+			haveData = true
+			// 若 fmt 已在前，跳出循环；否则跳过 data 负载继续找 fmt。
+			if haveFmt {
+				continue
+			}
+			if _, err := s.Seek(int64(size)+(int64(size)&1), io.SeekCurrent); err != nil {
+				return mediaInfo{}, err
+			}
+		default:
+			if _, err := s.Seek(int64(size)+(int64(size)&1), io.SeekCurrent); err != nil {
+				return mediaInfo{}, err
+			}
+		}
+	}
+	if !haveFmt || !haveData {
+		return mediaInfo{}, fmt.Errorf("player: WAVE 缺少 fmt/data 块: %w", ErrUnsupportedFormat)
+	}
+	perFrame := int64(blockAlign)
+	if perFrame <= 0 && byteRate > 0 && info.sampleRate > 0 {
+		perFrame = int64(byteRate) / int64(info.sampleRate)
+	}
+	if perFrame > 0 && info.sampleRate > 0 {
+		info.duration = time.Duration(int64(dataSize)/perFrame) * time.Second / time.Duration(info.sampleRate)
+	}
+	info.kind = "wav"
+	return info, nil
 }
 
 // id3End 计算 ID3v2 标签结束偏移；没有标签时返回 0。
