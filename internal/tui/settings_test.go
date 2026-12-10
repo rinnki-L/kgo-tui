@@ -162,11 +162,25 @@ func TestSettingsSaveFailureVisible(t *testing.T) {
 	m = settingsCursorTo(t, m, 2)
 	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
 	m = execCmd(t, next, cmd)
-	if !strings.Contains(m.status, "设置保存失败") || !strings.Contains(m.status, "disk full") {
+	if !strings.Contains(m.status, "设置保存失败") || !strings.Contains(m.status, "请检查配置目录权限后重试") {
 		t.Fatalf("保存失败未明确提示：%q", m.status)
+	}
+	if strings.Contains(m.status, "disk full") {
+		t.Fatalf("保存失败不应回显原始错误：%q", m.status)
 	}
 	if m.settingsNote == "" {
 		t.Fatal("保存失败应留在设置页提示中")
+	}
+}
+
+func TestSettingsLoadFailureFixedMessage(t *testing.T) {
+	store := &staticStore{load: config.DefaultSettings(), loadErr: errors.New("permission denied: /home/u/.config")}
+	m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(store)))
+	if !strings.Contains(m.status, "设置读取失败") || !strings.Contains(m.status, "请检查配置目录权限后重试") {
+		t.Fatalf("读取失败未给出下一步：%q", m.status)
+	}
+	if strings.Contains(m.status, "permission denied") || strings.Contains(m.status, ".config") {
+		t.Fatalf("读取失败不应回显原始错误或路径：%q", m.status)
 	}
 }
 

@@ -383,8 +383,9 @@ func (m *Model) onSettingsSavedMsg(msg settingsSavedMsg) tea.Cmd {
 	m.settingsSaving = false
 	if msg.err != nil {
 		m.settingsDirty = false
-		m.settingsNote = "保存失败：" + msg.err.Error()
-		m.status = "设置保存失败：" + msg.err.Error() + " · 请检查配置目录权限"
+		// 原始错误可能含路径/系统文案，只留在内部字段，不上屏。
+		m.settingsNote = "设置保存失败 · 请检查配置目录权限后重试"
+		m.status = m.settingsNote
 		return nil
 	}
 	m.settingsNote = ""
@@ -420,7 +421,8 @@ func themeLabel(v string) string {
 // settingsEnterStatus 是进入设置页时的状态文案。
 func (m *Model) settingsEnterStatus() {
 	if m.settingsLoadErr != nil {
-		m.status = "设置读取失败，已用默认值：" + m.settingsLoadErr.Error() + " · ↑/↓ 选项"
+		// 原始错误可能含路径/系统文案，只留在内部字段，不上屏。
+		m.status = "设置读取失败，已用默认值 · 请检查配置目录权限后重试 · ↑/↓ 选项"
 		return
 	}
 	if m.settingsNote != "" {
