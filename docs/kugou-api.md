@@ -167,10 +167,11 @@ kgo-tui 持久化：GUID/DEV/MAC/WEBGL/dfid 写入 `~/.config/kgo-tui/device.jso
 | 歌单·删除/取消收藏 | POST | `gateway/v2/delete_list`（`cloudlist.service.kugou.com`） | body=AES`{listid,total_ver,type:1}`；query `key,clienttime,last_area=gztx,p` | 登录 | `status` | 云歌单 RSA；不重试；删除歌单 phase 2 |
 | 歌单·加歌 | POST | `gateway/cloudlist.service/v6/add_song` | body `listid,list_ver=0,data[{name,hash,album_id,mixsongid}]`；query `last_time,last_area=gztx,userid,token` | 登录 | `status`、`data` | 加「我喜欢」也走这里 |
 | 歌单·删歌 | POST | `gateway/v4/delete_songs`（`cloudlist.service.kugou.com`） | body `listid,userid,token,data[{fileid}],list_ver,type=0` | 登录 | `status` | `fileid` 来自歌单歌曲 |
+| 歌单·曲目排序 | POST | `gateway/v1/modify_song_sort`（云歌单加密，x-router `cloudlist.service.kugou.com`） | body `listid,list_ver,type(0 自建/1 收藏),data[{fileid,sort}]`；`sort` 为 0 起连续唯一整数、整表提交；`list_ver` 取自 `/v4/get_list_all_file_v3` | 登录 | `status`、`data.pre_list_ver/list_ver/count/info[].code` | 写操作不重试；缺 `status` 或响应不可解析 → `ErrPlaylistWriteUnconfirmed`，逐条 `code!=1` → `ErrPlaylistSortRejected`。服务端不校验过期 `list_ver`（传旧值仍 `status=1` 且推进版本），提交后须按回读新版本更新本地；分页未加载全或缺 `fileid` 时拒绝提交，避免打乱未加载曲目；收藏歌单无可信 `fileid`/`list_ver`，拒绝排序。实网只读探针与临时歌单端到端探针已确认顺序回读一致、版本递增 |
 | 喜欢·单曲 | — | **无独立端点** | — | — | — | 上游没有 like 模块；用加歌/删歌操作「我喜欢」歌单（见 §11） |
 | 用户·资料 | POST | `gateway/v3/get_my_info`（`usercenter.kugou.com`） | body `p=RSA({token,clienttime})`、`userid`、`visit_time`、`usertype=1`；query `plat=1` | 登录 | `data`（昵称/头像/会员字段，登录态固化） | `p` 为大写 hex |
 | 用户·信息 | POST | `relation.user.kugou.com/v1/get_my_userinfo` | `p`、`appid`、`mid`、`clientver`、`source=0`、`clienttime`、`uuid`、`userid`、`key` | 登录 | `data` | 需 Host 头；与上者可二选一 |
-| 用户·VIP | GET | `kugouvip.kugou.com/v1/get_union_vip` | `busi_type=concept` | 登录 | `data`（概念版会员结构：`product_type/is_vip/is_paid_vip/y_type`；外层键 `busi_vip`/`busi_vip_list` 随版本，待固化） | `svip`=主会员，`tvip`=副会员 |
+| 用户·VIP | GET | `kugouvip.kugou.com/v1/get_union_vip` | `busi_type=concept` | 登录 | `data`（概念版会员结构：`product_type/is_vip/is_paid_vip/y_type`；外层键 `busi_vip`/`busi_vip_list` 随版本，待固化） | `svip`=主会员，`tvip`=副会员；只读，不含领取/升级（领取/升级边界见本节后说明，按不做处理） |
 | 用户·批量 VIP | POST | `kugouvip.kugou.com/v2/batch_union_vipinfo` | `get_type=2`、`busi_type=concept`、`useridlist≤20`、`kugouid`、`clienttoken` | 可选登录 | `data.busi_vip`（userid→结构 map） | 判断他人/评论作者会员 |
 | 历史·上报 | POST | `gateway/playhistory/v1/upload_songs` | body `songs[{mxid,op,ot,pc}],token,userid`；query `plat=3` | 登录 | `status` | 旧版；一次一条 |
 | 历史·概念版上报 | POST | `gateway/playhistory/youth/v1/upload_songs` | body `songs[],userid,token,type=1`；query `appid=3116,clientver=11621,signature` | 登录 | `data.bp`、`data.uploaded_mix_ids`、`data.upload_result` | 每批≤100，串行发 |
@@ -183,6 +184,8 @@ kgo-tui 持久化：GUID/DEV/MAC/WEBGL/dfid 写入 `~/.config/kgo-tui/device.jso
 | 榜单·歌曲 | POST | `gateway/openapi/kmr/v2/rank/audio`（`kg-tid=369`） | `rank_id`、`rank_cid`、`page`、`pagesize`、`type=1` | 免登录 | `data.songlist[].album_audio_id/album_id/audio_info.hash_128` | 顶层无 `hash`；`audio_info` 只给分档时长 `duration_128/320/flac/high`，没有通用 `duration`/`timelength`，时长取任一档回落 |
 | 新歌·速递 | POST | `gateway/musicadservice/container/v1/newsong_publish` | `rank_id`（tab）、`page`、`pagesize`、`user_id`、`area_code` | 免登录 | `data`（数组；越界时是空对象 `{}`） | tab：0/21608/28/24045/24047 |
 | 歌单·分类 | POST | `gateway/pubsongs/v1/get_tags_by_type` | `tag_type=collection`、`tag_id=0`、`source=3` | 免登录 | `data`（两层） | 探索页筛选；实网是**父分类 + `son[]` 叶子**两层（6 父 / 90 叶），`data` 本身是数组，只有叶子 `tag_id` 能用于分类歌单，父 id 恒返回 0 条 |
+
+**VIP 领取/升级边界（调研 `99e94a7`，详见 `docs/vip-claim-research.md`）**：上游另有领取 `POST gateway.kugou.com/youth/v1/recharge/receive_vip_listen_song`、升级 `POST gateway.kugou.com/youth/v1/listen_song/upgrade_vip_reward`、查询本月领取记录 `GET gateway.kugou.com/youth/v1/activity/get_month_vip_record`、活动期 `GET gateway.kugou.com/youth/v1/ut/get_period_info` 等端点（`/youth/v1/ad/play_report` 只是 30 秒广告播放上报，不是领取）。领取/升级属**活动/任务制**，调用会**改变账号会员状态**、**无幂等**，且上游把它们自标为**测试接口**。因此 kgo-tui **不自动领取/升级**：只做只读会员状态展示并引导用户去官方 App；若未来要做，须用户显式点击确认、单次请求、不自动重试。
 
 v1 搜索只用 `song` + `special`；专辑、歌手、建议、热搜属于 phase 2（或搜索框增强），不要提前接。
 
