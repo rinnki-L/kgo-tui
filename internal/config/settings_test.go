@@ -1,0 +1,159 @@
+package config
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestEqualizerDefaultFlat(t *testing.T) {
+	if got := DefaultSettings().Equalizer; len(got) != 0 {
+		t.Fatalf("默认均衡器应为空切片（全平），got %v", got)
+	}
+
+	// 文件不存在时也应是全平。
+	path := filepath.Join(t.TempDir(), "missing.json")
+	s, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if len(s.Equalizer) != 0 {
+		t.Fatalf("缺省均衡器应为空切片，got %v", s.Equalizer)
+	}
+
+	// 空切片带 omitempty，不应写进 JSON。
+	if err := SaveSettings(path, s); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "equalizer") {
+		t.Fatalf("全平时不应写入 equalizer 字段: %s", data)
+	}
+}
+
+func TestEqualizerRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config", "config.json")
+	want := []float64{-12, -7.5, -3, 0, 1.25, 4, 8, 11.5, -0.5, 6}
+	s := DefaultSettings()
+	s.Equalizer = want
+	s.Quality = "flac"
+	s.Shuffle = true
+	if err := SaveSettings(path, s); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"equalizer"`) {
+		t.Fatalf("JSON 应包含 equalizer 字段: %s", data)
+	}
+
+	loaded, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if !reflect.DeepEqual(loaded.Equalizer, want) {
+		t.Fatalf("均衡器往返 = %v, want %v", loaded.Equalizer, want)
+	}
+	if loaded.Quality != "flac" || !loaded.Shuffle {
+		t.Fatalf("其它字段往返失败: %+v", loaded)
+	}
+}
+
+func TestEqualizerNormalize(t *testing.T) {
+	nan := math.NaN()
+	posInf := math.Inf(1)
+	negInf := math.Inf(-1)
+
+	cases := []struct {
+		name string
+		in   []float64
+		want []float64
+	}{
+		{"nil", nil, []float64{}},
+		{"empty", []float64{}, []float64{}},
+		{"短于 10", []float64{1, 2, 3}, []float64{}},
+		{"长于 10", make([]float64, 11), []float64{}},
+		{"恰好 10 段原样保留", []float64{-12, -1, 0, 1, 2, 3, 4, 5, 6, 12}, []float64{-12, -1, 0, 1, 2, 3, 4, 5, 6, 12}},
+		{"越界夹紧", []float64{-99, 99, -12.1, 12.1, 0, 0, 0, 0, 0, 0}, []float64{-12, 12, -12, 12, 0, 0, 0, 0, 0, 0}},
+		{"NaN 与 Inf 归零", []float64{nan, posInf, negInf, 5, 0, 0, 0, 0, 0, 0}, []float64{0, 0, 0, 5, 0, 0, 0, 0, 0, 0}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := normalizeEqualizer(c.in)
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("normalizeEqualizer(%v) = %v, want %v", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+func TestEqualizerLoadCleans(t *testing.T) {
+	// JSON 里写 10 段但含越界值，加载时应夹紧。
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"quality":"320","equalizer":[-99,99,0,0,0,0,0,0,0,1.5]}`
+	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	want := []float64{-12, 12, 0, 0, 0, 0, 0, 0, 0, 1.5}
+	if !reflect.DeepEqual(s.Equalizer, want) {
+		t.Fatalf("加载清洗 = %v, want %v", s.Equalizer, want)
+	}
+}
+
+func TestEqualizerSaveCleans(t *testing.T) {
+	// 程序化写入 NaN/Inf/越界值，保存时应写回清洗后的值。
+	path := filepath.Join(t.TempDir(), "config.json")
+	s := DefaultSettings()
+	s.Equalizer = []float64{math.NaN(), math.Inf(1), 99, -99, 0, 0, 0, 0, 0, 3}
+	if err := SaveSettings(path, s); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "NaN") || strings.Contains(string(data), "Inf") {
+		t.Fatalf("保存文件里不应出现 NaN/Inf: %s", data)
+	}
+
+	loaded, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	want := []float64{0, 0, 12, -12, 0, 0, 0, 0, 0, 3}
+	if !reflect.DeepEqual(loaded.Equalizer, want) {
+		t.Fatalf("保存清洗后往返 = %v, want %v", loaded.Equalizer, want)
+	}
+}
+
+func TestEqualizerOldConfigCompatible(t *testing.T) {
+	// 旧配置缺少 equalizer 字段时应正常读取，回落全平。
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"quality":"flac","shuffle":true,"lyrics_mode":"translation","theme":"dark","image_protocol":"kitty","http_concurrency":8}`
+	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("旧配置应能正常读取: %v", err)
+	}
+	if len(s.Equalizer) != 0 {
+		t.Fatalf("旧配置均衡器应为空切片，got %v", s.Equalizer)
+	}
+	if s.Quality != "flac" || !s.Shuffle || s.Theme != "dark" || s.HTTPConcurrency != 8 {
+		t.Fatalf("旧配置其它字段读取错误: %+v", s)
+	}
+}

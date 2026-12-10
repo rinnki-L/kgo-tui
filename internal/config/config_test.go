@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -111,7 +112,7 @@ func TestLoadSettingsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing settings should not error: %v", err)
 	}
-	if s != DefaultSettings() {
+	if !reflect.DeepEqual(s, DefaultSettings()) {
 		t.Fatalf("got %+v, want defaults", s)
 	}
 
@@ -123,7 +124,7 @@ func TestLoadSettingsDefaults(t *testing.T) {
 	if err == nil {
 		t.Fatal("corrupt settings should return error")
 	}
-	if s != DefaultSettings() {
+	if !reflect.DeepEqual(s, DefaultSettings()) {
 		t.Fatalf("corrupt settings got %+v, want defaults", s)
 	}
 }

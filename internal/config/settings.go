@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 )
@@ -12,12 +13,13 @@ import (
 // Settings 是用户可持久化的偏好。字段变化时保持向后兼容：未知字段忽略，
 // 缺失字段取默认值。
 type Settings struct {
-	Quality         string `json:"quality"`          // "128" / "320" / "flac"
-	Shuffle         bool   `json:"shuffle"`          // 随机播放
-	LyricsMode      string `json:"lyrics_mode"`      // "text" / "translation" / ...
-	Theme           string `json:"theme"`            // "auto" / "dark" / "light"
-	ImageProtocol   string `json:"image_protocol"`   // "auto" / "kitty" / "iterm2" / "sixel" / "half" / "off"
-	HTTPConcurrency int    `json:"http_concurrency"` // HTTP 并发上限
+	Quality         string    `json:"quality"`             // "128" / "320" / "flac"
+	Shuffle         bool      `json:"shuffle"`             // 随机播放
+	LyricsMode      string    `json:"lyrics_mode"`         // "text" / "translation" / ...
+	Theme           string    `json:"theme"`               // "auto" / "dark" / "light"
+	ImageProtocol   string    `json:"image_protocol"`      // "auto" / "kitty" / "iterm2" / "sixel" / "half" / "off"
+	HTTPConcurrency int       `json:"http_concurrency"`    // HTTP 并发上限
+	Equalizer       []float64 `json:"equalizer,omitempty"` // 10 段均衡器增益（dB），空切片=全平
 }
 
 // DefaultSettings 返回所有默认值。
@@ -29,6 +31,7 @@ func DefaultSettings() Settings {
 		Theme:           "auto",
 		ImageProtocol:   "auto",
 		HTTPConcurrency: 4,
+		Equalizer:       []float64{}, // 空切片=全平
 	}
 }
 
@@ -50,7 +53,25 @@ func (s Settings) Normalize() Settings {
 	if s.HTTPConcurrency <= 0 {
 		s.HTTPConcurrency = d.HTTPConcurrency
 	}
+	s.Equalizer = normalizeEqualizer(s.Equalizer)
 	return s
+}
+
+// normalizeEqualizer 清洗 10 段均衡器增益：
+// 长度不是 10 一律回落全平（空切片）；NaN/Inf 归零；其余夹到 -12..+12 dB。
+// 返回值始终是一个新切片，避免与调用方共享底层数组。
+func normalizeEqualizer(in []float64) []float64 {
+	if len(in) != 10 {
+		return []float64{}
+	}
+	out := make([]float64, 10)
+	for i, v := range in {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			continue // out[i] 保持 0
+		}
+		out[i] = math.Max(-12, math.Min(12, v))
+	}
+	return out
 }
 
 // LoadSettings 读取设置。文件不存在返回默认值；解析失败返回默认值与错误，
