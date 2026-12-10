@@ -250,23 +250,30 @@ func (c *Client) RenamePlaylist(ctx context.Context, playlist Playlist, name str
 	return nil
 }
 
-// cloudRequest 实现 upstream createCloudRequest 的请求/响应加解密：
+// cloudRequest 是 cloudCall 的只判成败版本：写操作只关心 status。
+func (c *Client) cloudRequest(ctx context.Context, path string, plain []byte, userID, token, action string) error {
+	_, err := c.cloudCall(ctx, path, plain, userID, token, action)
+	return err
+}
+
+// cloudCall 实现 upstream createCloudRequest 的请求/响应加解密：
 // key=MD5(appid+appkey+clientver+clienttime)，p=大写 hex RSA({aes,uid,token})，
 // body=AES-CBC(MD5(aes)[0:16] 作 key、[16:32] 作 IV)，响应同 key 解密。
 // 不走普通 android 签名，因此 ClearDefaultParams + SignNone。
-func (c *Client) cloudRequest(ctx context.Context, path string, plain []byte, userID, token, action string) error {
+// 成功时返回已解密的响应，供需要读 data 的端点（如歌单排序的新版本号）使用。
+func (c *Client) cloudCall(ctx context.Context, path string, plain []byte, userID, token, action string) (*Response, error) {
 	aesKey, err := RandomString(c.cfg.Rand, 6)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	aesKey = strings.ToLower(aesKey)
 	ciphertext, err := cloudAESEncrypt(plain, aesKey)
 	if err != nil {
-		return fmt.Errorf("加密云歌单请求体: %w", err)
+		return nil, fmt.Errorf("加密云歌单请求体: %w", err)
 	}
 	portrait, err := cloudPortrait(aesKey, userID, token, c.cfg.RegisterPublicKey, c.cfg.Rand)
 	if err != nil {
-		return fmt.Errorf("加密云歌单会话串: %w", err)
+		return nil, fmt.Errorf("加密云歌单会话串: %w", err)
 	}
 
 	now := c.cfg.Now().Unix()
@@ -292,7 +299,7 @@ func (c *Client) cloudRequest(ctx context.Context, path string, plain []byte, us
 		AllowBizError:      true,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	plainResp, err := cloudAESDecrypt(resp.Body, aesKey)
 	if err != nil {
@@ -301,9 +308,13 @@ func (c *Client) cloudRequest(ctx context.Context, path string, plain []byte, us
 	}
 	env, err := ParseEnvelope(plainResp)
 	if err != nil {
-		return fmt.Errorf("%s失败：云歌单响应无法解析，操作结果未知: %w: %w", action, ErrPlaylistWriteUnconfirmed, err)
+		return nil, fmt.Errorf("%s失败：云歌单响应无法解析，操作结果未知: %w: %w", action, ErrPlaylistWriteUnconfirmed, err)
 	}
-	return playlistWriteConfirmed(&Response{StatusCode: resp.StatusCode, Body: plainResp, Envelope: env}, action)
+	out := &Response{StatusCode: resp.StatusCode, Body: plainResp, Envelope: env}
+	if err := playlistWriteConfirmed(out, action); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // decryptPlaylistAESResponse 解密 playlistAesEncrypt 路径的响应（base64 密文）。
