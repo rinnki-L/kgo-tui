@@ -43,12 +43,12 @@ kgo-tui-<version>-linux-amd64.tar.gz
 
 ## 3. Arch Linux / AUR 建议
 
-这里只给 PKGBUILD 结构建议，**未向 AUR 提交，也未验证包名可用性**。
+这里只给 PKGBUILD 结构建议，**未向 AUR 提交，也未验证包名可用性**。仓库内提供可直接参考的模板 [`packaging/PKGBUILD`](../packaging/PKGBUILD)（同样是模板，不是已发布配方）。
 
-- 包名建议：`kgo-tui`，可另建 `kgo-tui-git`（VCS 版）。
+- 包名：模板选 `kgo-tui`（发布 tarball 版），而非 `kgo-tui-git`（VCS 版）。原因：仓库尚无 Release/tag，模板的 `pkgver` 与 tarball URL 均为占位、`sha256sums=('SKIP')`，发布前必须改成真实 sha256；这套流程只适用于发布 tarball。若改做 `-git` 包，可把 `source` 换成 `git+https://github.com/rinnki-L/kgo-tui.git` 并长期保留 SKIP（VCS 源惯例）。
 - 依赖：`depends=('alsa-lib')`；`optdepends=('pipewire-pulse: PipeWire 下的 PulseAudio 兼容' 'libpulse: PulseAudio 后端')`。
 - 构建依赖：`makedepends=('go')`；若上游要求特定 Go 小版本，用 `go` 的版本约束或文档说明，而不是在 PKGBUILD 里下载私有工具链。
-- 构建：在 `build()` 中设置 `export GOPROXY=${GOPROXY:-https://goproxy.cn,direct}`、`export CGO_ENABLED=0`、`export GOFLAGS=-trimpath`，执行 `go build -ldflags "-s -w" -o kgo-tui ./cmd/kgo-tui`。
+- 构建：在 `build()` 中设置 `export GOPROXY=${GOPROXY:-https://goproxy.cn,direct}`、`export CGO_ENABLED=0`，执行 `go build -trimpath -ldflags "-s -w -X main.buildVersion=${pkgver}" -o kgo-tui ./cmd/kgo-tui`。`buildVersion` 是 `cmd/kgo-tui/desktop.go` 里的变量，可用 `-X` 注入（用于 MPRIS 身份串）；TUI 界面显示的 `tui.Version` 是常量，不会被覆盖，发布前需在源码中同步（见第 1 节）。
 - 安装：`install -Dm755 kgo-tui "$pkgdir/usr/bin/kgo-tui"`；`install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"`；README 与 docs 可按需安装到 `/usr/share/doc/$pkgname/`。
 - 不要安装 `session.json`、`device.json`、`volume.json`、日志或缓存；这些由程序首次启动时在用户 XDG 目录下创建，目录 0700，会话/设备文件 0600。
 
