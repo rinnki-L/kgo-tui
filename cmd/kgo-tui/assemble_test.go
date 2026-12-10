@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -259,6 +262,69 @@ func TestSettingsStoreFlushKeepsLatestValue(t *testing.T) {
 	}
 	if got.Quality != "flac" || !got.Shuffle {
 		t.Fatalf("flush 后设置 = %+v，未保留最新保存值", got)
+	}
+}
+
+func TestCloseCancelsBackgroundRefresh(t *testing.T) {
+	paths := testPaths(t)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveSession(paths.SessionFile, config.Session{Token: "tok", UserID: "1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	timer := time.AfterFunc(3*time.Second, unblock)
+	defer timer.Stop()
+	defer unblock()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+
+	before := runtime.NumGoroutine()
+	deps := testDeps(&testLogger{})
+	deps.NewAccount = func(cfg kugou.Config, sessionPath string) (*kugou.Account, error) {
+		cfg.BaseURL = srv.URL
+		cfg.RegisterBaseURL = srv.URL
+		cfg.SignSalt = "s"
+		cfg.WebSalt = "s"
+		cfg.SignKeySalt = "s"
+		return kugou.NewAccount(cfg, sessionPath)
+	}
+	app := assemble(paths, config.DefaultSettings(), deps)
+	app.startSessionRefresh()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("后台刷新未发出请求")
+	}
+
+	begin := time.Now()
+	app.Close()
+	if elapsed := time.Since(begin); elapsed > 2*time.Second {
+		unblock()
+		t.Fatalf("Close 未及时取消后台请求: %v", elapsed)
+	}
+	unblock()
+	// 允许测试框架自身 goroutine 抖动，只断言没有随 Close 留存的新 goroutine。
+	deadline := time.Now().Add(time.Second)
+	for runtime.NumGoroutine() > before+2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > before+2 {
+		t.Fatalf("Close 后 goroutine 数 %d > 起始 %d+2", n, before)
 	}
 }
 
