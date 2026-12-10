@@ -25,8 +25,9 @@ import (
 //   - mu 保护状态机字段（status/err/duration/session/playing）；UI 线程只做
 //     短临界区读写，不持有任何 I/O。
 //   - Position/Buffered 用 atomic.Int64 存纳秒，帧循环可以无锁高频读取。
-//   - Spectrum 由独立 goroutine 每 33ms 从 spectrumTap 取一窗计算，结果放在
-//     RWMutex 保护的定长数组里；View 只拷贝，不做 FFT。
+//   - Spectrum 由独立 goroutine 每 34ms 从 spectrumTap 取一窗计算，结果放在
+//     RWMutex 保护的定长数组里；View 只拷贝，不做 FFT。无播放且 tap 无新数据
+//     时 ticker 挂起，由 Load/Play 唤醒，避免空闲每秒 30 次唤醒。
 //   - 每个曲目一个 session goroutine，负责解码/写设备；控制（播放/暂停/Seek）
 //     通过容量 4 的 ctrl 通道传入，Seek 等待 ack 以保证返回后 Position 已更新。
 //   - Close 取消上下文、关闭输出设备、等待 session 与频谱 goroutine 全部退出。
@@ -46,9 +47,11 @@ type Engine struct {
 	session  *playSession
 	closed   bool
 
-	tap      *spectrumTap
-	analyzer *analyzer
-	spectrum spectrumState
+	tap           *spectrumTap
+	analyzer      *analyzer
+	spectrum      spectrumState
+	spectrumWake  chan struct{}
+	spectrumTicks atomic.Uint64 // 已执行的频谱 tick 数，用于空闲挂起观测
 
 	quit chan struct{}
 	wg   sync.WaitGroup
@@ -98,11 +101,12 @@ func NewEngine(sink audio.Sink, opts ...Option) (*Engine, error) {
 		o(&cfg)
 	}
 	e := &Engine{
-		sink:   sink,
-		cfg:    cfg,
-		status: StatusIdle,
-		quit:   make(chan struct{}),
-		tap:    newSpectrumTap(fftSize * 4),
+		sink:         sink,
+		cfg:          cfg,
+		status:       StatusIdle,
+		quit:         make(chan struct{}),
+		tap:          newSpectrumTap(fftSize * 4),
+		spectrumWake: make(chan struct{}, 1),
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	e.volume.Store(math.Float64bits(0.6))
@@ -217,6 +221,7 @@ func (e *Engine) Load(ctx context.Context, src kugou.AudioSource) error {
 
 	e.wg.Add(1)
 	go e.runSession(s)
+	e.notifySpectrum()
 	return nil
 }
 
@@ -256,6 +261,7 @@ func (e *Engine) Play() error {
 	e.status = StatusPlaying
 	e.mu.Unlock()
 	e.wake(s)
+	e.notifySpectrum()
 	return nil
 }
 
@@ -411,22 +417,58 @@ func (e *Engine) stall(s *playSession, waiting bool) {
 	}
 }
 
-// spectrumLoop 是唯一的频谱计算者，约 30fps。
+// spectrumLoop 是唯一的频谱计算者，刷新上限 30fps。
+//
+// 空闲挂起：没有播放且 tap 没有新样本时，停止 ticker 并清空柱值，goroutine
+// 只阻塞在 quit/wake 上；Load/Play 通过 spectrumWake 唤醒并重置 ticker。
+// 这避免了无音频时每秒 30 次定时唤醒与一次无效 FFT。
 func (e *Engine) spectrumLoop() {
 	defer e.wg.Done()
 	ticker := time.NewTicker(fftInterval)
 	defer ticker.Stop()
 	samples := make([]float32, fftSize)
+	zero := make([]float32, SpectrumBars)
+	tick := ticker.C
+	active := true
 	for {
 		select {
 		case <-e.quit:
 			return
-		case <-ticker.C:
-			n := e.tap.snapshot(samples)
-			e.analyzer.update(samples[:n])
-			e.spectrum.set(e.analyzer.bars())
+		case <-e.spectrumWake:
+			if !active {
+				active = true
+				ticker.Reset(fftInterval)
+				tick = ticker.C
+			}
+			continue
+		case <-tick:
+		}
+		e.spectrumTicks.Add(1)
+		n := e.tap.snapshot(samples)
+		e.analyzer.update(samples[:n])
+		e.spectrum.set(e.analyzer.bars())
+		if n == 0 && !e.playing() {
+			active = false
+			ticker.Stop()
+			tick = nil
+			e.spectrum.set(zero)
 		}
 	}
+}
+
+// notifySpectrum 唤醒可能已挂起的频谱循环（不阻塞、可重复调用）。
+func (e *Engine) notifySpectrum() {
+	select {
+	case e.spectrumWake <- struct{}{}:
+	default:
+	}
+}
+
+// playing 报告当前是否有活动会话在播放。
+func (e *Engine) playing() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.session != nil && e.session.playing && !e.closed
 }
 
 const chunkFrames = 1024 // 约 21ms @48kHz，暂停/Seek 延迟上限

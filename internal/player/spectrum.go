@@ -6,12 +6,13 @@ import (
 	"time"
 )
 
-// 频谱参数：固定 64 柱，1024 点 FFT，约 30fps。View 只读快照，不做变换。
+// 频谱参数：固定 64 柱，1024 点 FFT，刷新上限 30fps。View 只读快照，不做变换。
+// 34ms 保证理论帧率 29.41fps，留出调度抖动余量，不会越过 30.00fps。
 const (
 	SpectrumBars = 64
 	fftSize      = 1024
 	fftBits      = 10
-	fftInterval  = 33 * time.Millisecond
+	fftInterval  = 34 * time.Millisecond
 	spectrumMin  = 40.0
 	spectrumMax  = 16000.0
 	barFall      = 0.85 // 每帧保留比例：慢回落
