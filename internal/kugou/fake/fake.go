@@ -149,3 +149,30 @@ func (a *API) LoginQRPoll(_ context.Context, _ string) (kugou.LoginState, error)
 	}
 	return kugou.LoginState{Status: kugou.LoginWaiting}, nil
 }
+
+func (a *API) PersonalFM(_ context.Context, _ kugou.FMMode, _ kugou.FMCursor) (kugou.FMResult, error) {
+	if !a.LoggedIn {
+		return kugou.FMResult{}, kugou.ErrNotLoggedIn
+	}
+	return kugou.FMResult{
+		Songs:     a.Songs,
+		HasMore:   len(a.Songs) > 0,
+		MarkList:  "fake-mark-list",
+		CurMark:   "fake-cur-mark",
+		SyncPoint: 1,
+	}, nil
+}
+
+func (a *API) FMFeedback(_ context.Context, _ kugou.Song, _ kugou.FMAction) error {
+	if !a.LoggedIn {
+		return kugou.ErrNotLoggedIn
+	}
+	return nil
+}
+
+func (a *API) ReportPlay(_ context.Context, _ kugou.Song, _ bool) error {
+	if !a.LoggedIn {
+		return kugou.ErrNotLoggedIn
+	}
+	return nil
+}

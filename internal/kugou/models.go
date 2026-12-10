@@ -101,3 +101,50 @@ type LoginState struct {
 	Nickname string
 	UserID   string
 }
+
+// FMMode 是私人 FM 的推荐频道，对应 personal_recommend 的 mode。
+type FMMode string
+
+const (
+	FMModeNormal FMMode = "normal" // 发现（红心 Radio），默认
+	FMModeSmall  FMMode = "small"  // 小众
+	FMModePeak   FMMode = "peak"   // 30 秒高潮
+	FMModeRadio  FMMode = "radio"  // 电台
+)
+
+// FMAction 是私人 FM 请求的动作。取歌用 login/play，反馈用 click_red/garbage 等。
+type FMAction string
+
+const (
+	FMActionLogin     FMAction = "login"          // 首次进入，取首批推荐
+	FMActionPlay      FMAction = "play"           // 切歌/续播，回传上一首与本地剩余数
+	FMActionLike      FMAction = "click_red"      // 红心
+	FMActionUnlike    FMAction = "cancel_red"     // 取消红心
+	FMActionDislike   FMAction = "garbage"        // 不喜欢并切歌
+	FMActionUndislike FMAction = "cancel_garbage" // 取消不喜欢
+)
+
+// FMCursor 是调用方持有的一次 FM 会话状态，跨请求回传给服务端。
+// 零值表示首次进入：Action 为空时按 Previous 自动选择 login/play。
+type FMCursor struct {
+	Action     FMAction      // 空值时按 Previous 自动选择
+	Previous   Song          // action=play 时的上一首
+	Playtime   time.Duration // 上一首已播放时长
+	Remain     int           // 本地剩余未播放数；>4 时服务端通常不补歌
+	Overplay   bool          // 上一首是否已播放完成
+	MarkList   string        // 上一响应 data.mark_list
+	CurMark    string        // 上一响应 data.cur_mark
+	SyncPoint  int64         // 上一响应 data.sync_point
+	SongPoolID int64         // 推荐池，0 为默认
+}
+
+// FMResult 是一次 FM 取歌结果。FM 没有页码与结束标记，服务端按 remain_songcnt
+// 决定是否补歌；HasMore 表示本批是否带回新歌，空列表即 false。
+type FMResult struct {
+	Songs      []Song
+	HasMore    bool
+	MarkList   string
+	CurMark    string
+	SyncPoint  int64
+	SongPoolID int64
+}

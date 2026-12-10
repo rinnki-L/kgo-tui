@@ -1,0 +1,9 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "bp": "placeholder-bp",
+    "uploaded_mix_ids": [7001],
+    "upload_result": [{"mixid": 7001, "result": 1}]
+  }
+}

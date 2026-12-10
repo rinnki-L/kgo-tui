@@ -1,0 +1,38 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "song_list": [
+      {
+        "hash": "aabbccddeeff00112233445566778899",
+        "songname": "FM 示例一",
+        "singerinfo": [
+          {"id": 1, "name": "示例歌手"},
+          {"id": 2, "name": "合作歌手"}
+        ],
+        "album_id": 9001,
+        "album_name": "示例专辑",
+        "album_audio_id": 7001,
+        "mixsongid": 7001,
+        "songid": 6001,
+        "time_length": 213,
+        "sizable_cover": "https://img.example.invalid/cover/{size}.jpg",
+        "hash_320": "320hash",
+        "tracker_info": {"auth": "placeholder-auth", "module_id": 52, "open_time": 1700000000}
+      },
+      {
+        "hash": "00112233445566778899aabbccddeeff",
+        "author_name": "自由歌手 / 另一位",
+        "filename": "FM 示例二.flac",
+        "album_audio_id": "7002",
+        "mixsongid": "7002",
+        "timelen": 198000,
+        "audio_info": {"hash_flac": "flachash"}
+      }
+    ],
+    "mark_list": "mark-abc",
+    "cur_mark": "cur-1",
+    "sync_point": 123456789,
+    "song_pool_id": 2
+  }
+}

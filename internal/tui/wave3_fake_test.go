@@ -309,3 +309,27 @@ func (a *waveAPI) Logout() error {
 	a.loggedIn = false
 	return nil
 }
+
+// phase 2：波 3 的假数据层只需要满足接口，FM 行为由 phase 2 测试自行编排。
+func (a *waveAPI) PersonalFM(_ context.Context, _ kugou.FMMode, _ kugou.FMCursor) (kugou.FMResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.loggedIn {
+		return kugou.FMResult{}, kugou.ErrNotLoggedIn
+	}
+	return kugou.FMResult{Songs: a.daily, HasMore: len(a.daily) > 0}, nil
+}
+
+func (a *waveAPI) FMFeedback(_ context.Context, _ kugou.Song, _ kugou.FMAction) error {
+	if !a.loggedIn {
+		return kugou.ErrNotLoggedIn
+	}
+	return nil
+}
+
+func (a *waveAPI) ReportPlay(_ context.Context, _ kugou.Song, _ bool) error {
+	if !a.loggedIn {
+		return kugou.ErrNotLoggedIn
+	}
+	return nil
+}

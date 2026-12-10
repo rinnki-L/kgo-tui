@@ -68,3 +68,15 @@ func (a *accountAPI) LoginQR(ctx context.Context) (kugou.QRChallenge, error) {
 func (a *accountAPI) LoginQRPoll(ctx context.Context, key string) (kugou.LoginState, error) {
 	return a.acct.LoginQRPoll(ctx, key)
 }
+
+func (a *accountAPI) PersonalFM(ctx context.Context, mode kugou.FMMode, cursor kugou.FMCursor) (kugou.FMResult, error) {
+	return a.client.PersonalFM(ctx, mode, cursor)
+}
+
+func (a *accountAPI) FMFeedback(ctx context.Context, song kugou.Song, action kugou.FMAction) error {
+	return a.client.FMFeedback(ctx, song, action)
+}
+
+func (a *accountAPI) ReportPlay(ctx context.Context, song kugou.Song, played bool) error {
+	return a.client.ReportPlay(ctx, song, played)
+}

@@ -18,4 +18,10 @@ type MusicAPI interface {
 	Profile(ctx context.Context) (User, error)
 	LoginQR(ctx context.Context) (QRChallenge, error)                // 取二维码 key/URL
 	LoginQRPoll(ctx context.Context, key string) (LoginState, error) // 轮询状态
+
+	// 私人 FM 与播放历史（phase 2）。
+	// PersonalFM 取推荐；反馈与历史上报是写操作，不重试且需要登录。
+	PersonalFM(ctx context.Context, mode FMMode, cursor FMCursor) (FMResult, error)
+	FMFeedback(ctx context.Context, song Song, action FMAction) error
+	ReportPlay(ctx context.Context, song Song, played bool) error
 }

@@ -1,0 +1,9 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "song_list": [],
+    "mark_list": "mark-empty",
+    "sync_point": 987654321
+  }
+}
