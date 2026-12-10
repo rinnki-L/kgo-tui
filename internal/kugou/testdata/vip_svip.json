@@ -1,0 +1,20 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "userid": 10001,
+    "vip_type": 6,
+    "m_type": 1,
+    "y_type": 1,
+    "busi_vip": [
+      {
+        "busi_type": "concept",
+        "product_type": "svip",
+        "is_vip": 1,
+        "is_paid_vip": 1,
+        "vip_end_time": "2026-12-31 23:59:59",
+        "userid": 10001
+      }
+    ]
+  }
+}
