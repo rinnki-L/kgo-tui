@@ -34,6 +34,12 @@ func TestResolveHomeXDG(t *testing.T) {
 	if got, want := p.SessionFile, "/xdg/config/kgo-tui/session.json"; got != want {
 		t.Errorf("SessionFile = %q, want %q", got, want)
 	}
+	if got, want := p.AccountsDir, "/xdg/config/kgo-tui/accounts"; got != want {
+		t.Errorf("AccountsDir = %q, want %q", got, want)
+	}
+	if got, want := p.AccountsFile, "/xdg/config/kgo-tui/accounts/accounts.json"; got != want {
+		t.Errorf("AccountsFile = %q, want %q", got, want)
+	}
 }
 
 func TestResolveHomeFallbackAndRelativeXDG(t *testing.T) {

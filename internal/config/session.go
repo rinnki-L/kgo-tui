@@ -16,6 +16,9 @@ type Session struct {
 	UserID   string    `json:"user_id"`
 	Nickname string    `json:"nickname,omitempty"`
 	DeviceID string    `json:"device_id,omitempty"`
+	VIPType  string    `json:"vip_type,omitempty"`
+	VIPToken string    `json:"vip_token,omitempty"`
+	T1       string    `json:"t1,omitempty"`
 	SavedAt  time.Time `json:"saved_at"`
 }
 

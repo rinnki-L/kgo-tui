@@ -16,6 +16,8 @@ type Paths struct {
 	LogDir       string // 日志
 	SettingsFile string // <ConfigDir>/config.json
 	SessionFile  string // <ConfigDir>/session.json
+	AccountsDir  string // <ConfigDir>/accounts
+	AccountsFile string // <ConfigDir>/accounts/accounts.json
 }
 
 // Resolve 读取当前环境的 XDG 变量与用户主目录。
@@ -40,6 +42,8 @@ func ResolveHome(getenv func(string) string, home string) Paths {
 		LogDir:       filepath.Join(dataDir, "logs"),
 		SettingsFile: filepath.Join(configDir, "config.json"),
 		SessionFile:  filepath.Join(configDir, "session.json"),
+		AccountsDir:  filepath.Join(configDir, "accounts"),
+		AccountsFile: filepath.Join(configDir, "accounts", "accounts.json"),
 	}
 }
 
@@ -52,7 +56,10 @@ func xdgDir(value, home, fallback string) string {
 
 // EnsureDirs 创建所有需要的目录，权限 0700。
 func (p Paths) EnsureDirs() error {
-	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.DataDir, p.LogDir} {
+	for _, dir := range []string{p.ConfigDir, p.CacheDir, p.DataDir, p.LogDir, p.AccountsDir} {
+		if dir == "" {
+			continue
+		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
