@@ -16,6 +16,7 @@ import (
 
 	"github.com/rinnki-L/kgo-tui/internal/audio"
 	"github.com/rinnki-L/kgo-tui/internal/config"
+	"github.com/rinnki-L/kgo-tui/internal/history"
 	"github.com/rinnki-L/kgo-tui/internal/imagecache"
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
 	"github.com/rinnki-L/kgo-tui/internal/player"
@@ -123,6 +124,7 @@ type app struct {
 	Accounts        *config.AccountStore
 	AccountSwitcher *accountSwitcher
 	Cache           *imagecache.Cache
+	History         *history.UserStore
 	Logger          logSink
 	Store           *settingsStore
 	Desktop         *desktopRuntime
@@ -152,6 +154,11 @@ func assemble(paths config.Paths, settings config.Settings, deps assembleDeps) *
 		Theme:    theme.ForMode(pickMode(settings, deps)),
 		Store:    newSettingsStore(paths.SettingsFile, settings),
 		trace:    deps.Trace,
+	}
+	if paths.DataDir != "" {
+		a.History = history.NewUserStoreAt(paths.DataDir)
+	} else {
+		a.History = history.NewUserStore()
 	}
 	if deps.Logger != nil {
 		a.Logger = deps.Logger

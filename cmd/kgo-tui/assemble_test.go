@@ -110,6 +110,13 @@ func TestAssembleWithoutSessionIsNonBlocking(t *testing.T) {
 	if app.Playback == nil {
 		t.Fatal("播放实现为空")
 	}
+	if app.History == nil {
+		t.Fatal("播放历史存储未装配")
+	}
+	wantHistory := filepath.Join(paths.DataDir, "history-anonymous.json")
+	if got := app.History.Path(""); got != wantHistory {
+		t.Fatalf("匿名历史路径 = %q, want %q", got, wantHistory)
+	}
 	if !app.AudioFallback || app.AudioErr == nil {
 		t.Fatalf("音频设备失败应回退 Fake: fallback=%v err=%v", app.AudioFallback, app.AudioErr)
 	}

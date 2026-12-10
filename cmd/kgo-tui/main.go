@@ -80,6 +80,9 @@ func tuiOptions(a *app) []tui.Option {
 		tui.WithAuthState(a.Authenticated),
 		tui.WithQRExportDir(a.Paths.CacheDir),
 	}
+	if a.History != nil {
+		opts = append(opts, tui.WithHistoryStore(a.History))
+	}
 	if a.API != nil {
 		opts = append(opts, tui.WithAPI(a.API))
 	}
