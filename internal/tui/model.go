@@ -182,6 +182,14 @@ func WithAuthState(loggedIn bool) Option {
 	}
 }
 
+// WithQRExportDir 注入扫码二维码 PNG 的导出目录（通常是 XDG cache）。
+// 为空时账号页的导出键会提示未配置目录，不影响终端内二维码。
+func WithQRExportDir(dir string) Option {
+	return func(m *Model) {
+		m.qrExportDir = strings.TrimSpace(dir)
+	}
+}
+
 // SettingsStore 是设置页读写偏好的窄接口，由 config 的读写函数实现。
 // TUI 只依赖这两个方法，测试可注入内存或失败实现。
 type SettingsStore interface {
@@ -295,10 +303,11 @@ type Model struct {
 	detailState playlistDetail
 
 	// 账号页：资料、扫码状态机与退出登录。
-	profile    profileState
-	profileGen uint64
-	qr         qrState
-	qrGen      uint64
+	profile     profileState
+	profileGen  uint64
+	qr          qrState
+	qrGen       uint64
+	qrExportDir string
 
 	// 设置页：偏好值、存储与行光标。
 	settings        config.Settings

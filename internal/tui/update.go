@@ -104,6 +104,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case qrPollMsg:
 		return m, m.onQRPollMsg(msg)
 
+	case qrExportMsg:
+		m.onQRExportMsg(msg)
+		return m, nil
+
 	case logoutMsg:
 		m.onLogoutMsg(msg)
 		return m, nil
@@ -377,6 +381,19 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.skipTrack(-1)
 	case "p":
 		return m, m.cycleImageProtocolSetting()
+	case "e":
+		if m.page == PageAccount && m.qr.active {
+			return m, m.exportQR()
+		}
+		m.status = "e 仅在账号页扫码时导出二维码 PNG"
+		return m, nil
+	case "u":
+		if m.page == PageAccount && m.qr.active {
+			m.showQRURL()
+			return m, nil
+		}
+		m.status = "u 仅在账号页扫码时显示登录链接"
+		return m, nil
 	case "f5":
 		m.switchPage(PageAccount)
 		m.focus = FocusContent

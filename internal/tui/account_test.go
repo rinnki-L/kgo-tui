@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -157,6 +159,56 @@ func TestQRCancelledOnPageSwitchAndNoRepeatPoll(t *testing.T) {
 	m = next.(Model)
 	if pollCmd != nil {
 		t.Fatal("旧代次的轮询 tick 应被丢弃")
+	}
+}
+
+func TestQRTooSmallTerminalGuardsInsteadOfClipping(t *testing.T) {
+	api := newWaveAPI(1, 1)
+	api.setLogin(false)
+	m := accountPage(t, 80, 24, api)
+	m = startQR(t, m)
+	frame := plainContent(m.View())
+	if !strings.Contains(frame, "二维码需") || !strings.Contains(frame, "当前内容区") {
+		t.Fatalf("80×24 应提示二维码行数不足而不是截断显示\n%s", frame)
+	}
+	if !strings.Contains(frame, "按 e 导出 PNG") {
+		t.Fatalf("高度不足时应给出导出 PNG 出路\n%s", frame)
+	}
+	if strings.Contains(frame, "█▀▀▀▀▀█") {
+		t.Fatalf("高度不足时不应显示被裁切的二维码\n%s", frame)
+	}
+}
+
+func TestQRExportAndLinkKeys(t *testing.T) {
+	api := newWaveAPI(1, 1)
+	api.setLogin(false)
+	m := accountPage(t, 120, 40, api)
+	m = startQR(t, m)
+	m.qrExportDir = t.TempDir()
+
+	next, cmd := press(t, m, keyPress('u', "u"))
+	m = next
+	if cmd != nil {
+		t.Fatal("u 显示链接不应返回命令")
+	}
+	if !strings.Contains(m.status, "登录链接") || !strings.Contains(m.status, m.qr.challenge.URL) {
+		t.Fatalf("u 状态 = %q，应包含完整登录链接", m.status)
+	}
+
+	next, cmd = press(t, m, keyPress('e', "e"))
+	m = next
+	if cmd == nil {
+		t.Fatal("e 应导出二维码 PNG")
+	}
+	m = execCmd(t, m, cmd)
+	if !strings.Contains(m.status, "已导出二维码") || !strings.Contains(m.status, m.qrExportDir) {
+		t.Fatalf("导出后状态 = %q", m.status)
+	}
+	if _, err := os.Stat(filepath.Join(m.qrExportDir, qrExportName)); err != nil {
+		t.Fatalf("导出文件不存在: %v", err)
+	}
+	if strings.Contains(m.status, m.qr.challenge.Key) {
+		t.Fatalf("状态栏不应显示 key: %q", m.status)
 	}
 }
 

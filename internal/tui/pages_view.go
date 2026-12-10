@@ -382,7 +382,7 @@ func (m Model) accountLines(innerW, innerH int) []string {
 			return lines
 		}
 		art := m.qr.art
-		artW := 0
+		artW, artH := 0, len(art)
 		if len(art) > 0 {
 			artW = lipglossWidth(art[0])
 		}
@@ -392,14 +392,18 @@ func (m Model) accountLines(innerW, innerH int) []string {
 		case artW > innerW-2:
 			lines = append(lines, m.styles.Warning.Render(
 				fmt.Sprintf("二维码需 %d 列，当前内容区 %d 列", artW, innerW)))
-			lines = append(lines, m.styles.Muted.Render("请加宽终端，或使用下方备用码"))
+			lines = append(lines, m.styles.Muted.Render("请加宽终端，或按 u 显示登录链接 / e 导出 PNG"))
+		case artH+6 > innerH:
+			lines = append(lines, m.styles.Warning.Render(
+				fmt.Sprintf("二维码需 %d 行，当前内容区 %d 行", artH+6, innerH)))
+			lines = append(lines, m.styles.Muted.Render("请放大终端，或按 e 导出 PNG 用手机相册选图"))
 		default:
 			lines = append(lines, "")
 			lines = append(lines, art...)
 		}
 		lines = append(lines, "")
 		lines = append(lines, m.styles.Text.Render("备用码："+formatBackupCode(m.qr.challenge.Key)))
-		lines = append(lines, m.styles.Faint.Render("F5 重新扫码 · r 刷新 · Esc 取消"))
+		lines = append(lines, m.styles.Faint.Render("e 导出 PNG · u 登录链接 · F5 重新扫码 · r 刷新 · Esc 取消"))
 		return lines
 	}
 

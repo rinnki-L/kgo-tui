@@ -68,6 +68,7 @@ func tuiOptions(a *app) []tui.Option {
 		tui.WithImageCache(a.Cache),
 		tui.WithVolume(a.Volume),
 		tui.WithAuthState(a.Authenticated),
+		tui.WithQRExportDir(a.Paths.CacheDir),
 	}
 	if a.API != nil {
 		opts = append(opts, tui.WithAPI(a.API))

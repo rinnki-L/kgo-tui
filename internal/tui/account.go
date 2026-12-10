@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -62,6 +63,12 @@ type qrPollMsg struct {
 	err   error
 }
 
+type qrExportMsg struct {
+	gen  uint64
+	path string
+	err  error
+}
+
 type logoutMsg struct {
 	persisted bool
 	err       error
@@ -96,6 +103,17 @@ func qrPollCmd(api kugou.MusicAPI, key string, gen uint64) tea.Cmd {
 	return func() tea.Msg {
 		state, err := api.LoginQRPoll(context.Background(), key)
 		return qrPollMsg{gen: gen, state: state, err: err}
+	}
+}
+
+// qrExportCmd 把当前二维码 URL 导出成缓存目录里的 PNG（tea.Cmd 内完成磁盘写）。
+func qrExportCmd(dir, content string, gen uint64) tea.Cmd {
+	if content == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		path, err := exportQRPNG(dir, content)
+		return qrExportMsg{gen: gen, path: path, err: err}
 	}
 }
 
@@ -224,6 +242,43 @@ func (m *Model) onQRPollTickMsg(msg qrPollTickMsg) tea.Cmd {
 	return qrPollCmd(m.api, m.qr.challenge.Key, msg.gen)
 }
 
+// exportQR 把当前二维码导出为 PNG，供手机相册直接选图或失败时留给用户排查。
+// 只在二维码已就绪时有效；导出目录未配置时只提示，不回退到临时目录。
+func (m *Model) exportQR() tea.Cmd {
+	if !m.qr.active || m.qr.loading || m.qr.challenge.URL == "" {
+		m.status = "二维码尚未就绪 · 稍后再按 e"
+		return nil
+	}
+	if m.qrExportDir == "" {
+		m.status = "未配置二维码导出目录 · 仍可使用终端内二维码"
+		return nil
+	}
+	m.status = "正在导出二维码 PNG…"
+	return qrExportCmd(m.qrExportDir, m.qr.challenge.URL, m.qrGen)
+}
+
+func (m *Model) onQRExportMsg(msg qrExportMsg) {
+	if msg.gen != m.qrGen || !m.qr.active {
+		return
+	}
+	if msg.err != nil {
+		m.status = "导出二维码失败：" + errReason(msg.err) + " · 可继续使用终端内二维码"
+		return
+	}
+	m.status = "已导出二维码：" + msg.path + " · 用手机相册选择此图"
+}
+
+// showQRURL 把完整登录链接放进状态栏，便于鼠标选中或终端复制；
+// 链接里只有一次性 key，不含 token。
+func (m *Model) showQRURL() {
+	if !m.qr.active || m.qr.loading || m.qr.challenge.URL == "" {
+		m.status = "二维码尚未就绪 · 稍后再按 u"
+		return
+	}
+	m.status = "登录链接（可复制）：" + m.qr.challenge.URL
+}
+
+// onQRPollMsg 处理一次轮询回包；已扫码/等待继续下一 tick，过期停止。
 func (m *Model) onQRPollMsg(msg qrPollMsg) tea.Cmd {
 	if msg.gen != m.qrGen || !m.qr.active {
 		return nil
@@ -336,14 +391,11 @@ func (m *Model) applyLoggedOut(persisted bool, _ error) {
 	}
 }
 
-// formatBackupCode 把二维码 key 截成可读备用码。
+// formatBackupCode 返回完整二维码 key，供用户复制到登录链接使用；
+// key 是一次性扫码凭据，不是 token。
 func formatBackupCode(key string) string {
 	if key == "" {
 		return "—"
 	}
-	if len([]rune(key)) > 32 {
-		r := []rune(key)
-		return string(r[:32]) + "…"
-	}
-	return key
+	return strings.TrimSpace(key)
 }
