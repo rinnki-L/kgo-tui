@@ -1,0 +1,88 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "correctionforce": 0,
+    "correctiontip": "",
+    "correctiontype": 0,
+    "indextotal": 8,
+    "lists": [
+      {
+        "type": "song",
+        "total": 1,
+        "index": 1,
+        "lists": [
+          {
+            "MixSongID": 9101,
+            "AlbumID": 7001,
+            "AlbumName": "示例专辑甲",
+            "SongName": "示例综合歌曲",
+            "Singers": [{ "id": 8001, "name": "示例歌手一" }],
+            "SingerName": "示例歌手一",
+            "Duration": 200,
+            "FileHash": "abcdefabcdefabcdefabcdefabcdefab",
+            "SQFileHash": "bcdefabcdefabcdefabcdefabcdefabc",
+            "SQFileSize": 26000000,
+            "Image": "https://imge.kugou.com/stdmusic/{size}/示例综合封面.jpg"
+          }
+        ]
+      },
+      {
+        "type": "album",
+        "total": 1,
+        "index": 2,
+        "lists": [
+          {
+            "albumid": 7001,
+            "albumname": "示例专辑甲",
+            "singer": "示例歌手一",
+            "singerid": "8001",
+            "songcount": 12
+          }
+        ]
+      },
+      {
+        "type": "collect",
+        "total": 1,
+        "index": 3,
+        "lists": [
+          {
+            "specialid": 501,
+            "gid": "g-501",
+            "specialname": "示例综合歌单",
+            "nickname": "示例用户",
+            "img": "https://imge.kugou.com/special/501.jpg",
+            "collect_count": 321
+          }
+        ]
+      },
+      {
+        "type": "author",
+        "total": 1,
+        "index": 4,
+        "lists": [
+          {
+            "AuthorId": 8001,
+            "AuthorName": "示例歌手一",
+            "Avatar": "https://imge.kugou.com/avatar/8001.jpg",
+            "FansNum": 4321
+          }
+        ]
+      },
+      {
+        "type": "mv",
+        "total": 1,
+        "index": 5,
+        "lists": [
+          { "MvName": "示例 MV", "MvHash": "mvhash" }
+        ]
+      },
+      {
+        "type": "program",
+        "total": 0,
+        "index": 6,
+        "lists": []
+      }
+    ]
+  }
+}

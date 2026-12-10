@@ -1,0 +1,23 @@
+{
+  "status": 1,
+  "errcode": 0,
+  "data": {
+    "timestamp": 1700000000,
+    "list": [
+      {
+        "name": "热搜榜",
+        "keywords": [
+          { "keyword": "示例热搜一", "reason": "示例热搜一", "type": 1 },
+          { "keyword": "示例热搜二", "reason": "示例热搜二", "type": 1 },
+          { "keyword": "示例热搜三", "reason": "示例热搜三", "type": 1 }
+        ]
+      },
+      {
+        "name": "话题榜",
+        "keywords": [
+          { "keyword": "示例话题一", "reason": "示例话题一", "type": 1 }
+        ]
+      }
+    ]
+  }
+}

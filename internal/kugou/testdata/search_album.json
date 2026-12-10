@@ -1,0 +1,25 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "pagesize": 20,
+    "page": 1,
+    "total": 25,
+    "lists": [
+      {
+        "albumid": 7001,
+        "albumname": "示例专辑甲",
+        "singer": "示例歌手一、示例歌手二",
+        "singerid": "8001,8002",
+        "songcount": 12
+      },
+      {
+        "albumid": 7002,
+        "albumname": "示例专辑乙",
+        "singer": "示例歌手三",
+        "singerid": "8003",
+        "songcount": 9
+      }
+    ]
+  }
+}

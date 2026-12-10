@@ -1,0 +1,23 @@
+{
+  "status": 1,
+  "error_code": 0,
+  "data": {
+    "pagesize": 30,
+    "page": 1,
+    "total": 2,
+    "lists": [
+      {
+        "AuthorId": 9001,
+        "AuthorName": "示例歌手甲",
+        "Avatar": "https://imge.kugou.com/avatar/9001.jpg",
+        "FansNum": 12345
+      },
+      {
+        "AuthorId": 9002,
+        "AuthorName": "示例歌手乙",
+        "Avatar": "https://imge.kugou.com/avatar/9002.jpg",
+        "FansNum": 678
+      }
+    ]
+  }
+}
