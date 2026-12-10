@@ -16,6 +16,20 @@ type mediaInfo struct {
 	channels   int
 	duration   time.Duration
 	dataStart  int64 // 第一个音频帧的字节偏移（MP3 跳过 ID3）
+
+	// mp3Trim 只在带 Xing/Info + LAME 扩展的 MP3 上非空，表示按编码器
+	// 延迟/padding 需要裁剪的源样本范围（见 docs/audio-effects-eval.md §3.3）。
+	mp3Trim *mp3Trim
+}
+
+// mp3Trim 是 MP3 首尾裁剪量，全部以源采样率下的样本计。
+//
+// go-mp3（beep 的 reader 是非 Seeker，见 openDecoder 的 readOnly）会把
+// Xing/Info 帧当作普通音频帧解码输出，因此 skip 需要把这一整帧静音也算进去。
+// 参考实测：sample.mp3 的 78×1152 − 576 − 1080 = 88200，skip = 1152 + 576。
+type mp3Trim struct {
+	skip   int64 // 解码输出开头需要丢弃的样本数
+	length int64 // 裁剪后应输出的样本数
 }
 
 // frameHeader 是 MP3 帧头中与定位相关的字段。
@@ -261,9 +275,25 @@ func probeMP3(s *byteStream) (mediaInfo, error) {
 		sampleRate: fh.sampleRate,
 		channels:   fh.channels,
 	}
-	if frames, ok := mp3XingFrames(s, off, fh); ok && fh.sampleRate > 0 {
-		info.duration = time.Duration(int64(frames)*int64(fh.samples)) * time.Second / time.Duration(fh.sampleRate)
-	} else if fh.bitrate > 0 {
+	if xing, ok := readMP3Xing(s, off, fh); ok && fh.sampleRate > 0 && xing.hasFrames {
+		total := int64(xing.frames) * int64(fh.samples)
+		// 只认带 LAME 扩展、delay/padding 可解析且总长仍为正的标签。
+		// 没有 LAME 扩展（或解析结果不合理）时保持旧行为：时长取帧数，
+		// 不做首尾裁剪，避免把普通 Xing 文件的音频误裁掉。
+		if xing.hasLAME {
+			if length := total - int64(xing.delay) - int64(xing.padding); total > 0 && length > 0 {
+				info.mp3Trim = &mp3Trim{
+					skip:   int64(fh.samples) + int64(xing.delay),
+					length: length,
+				}
+				info.duration = samplesDuration(length, fh.sampleRate)
+			}
+		}
+		if info.mp3Trim == nil {
+			info.duration = samplesDuration(total, fh.sampleRate)
+		}
+	}
+	if info.duration <= 0 && fh.bitrate > 0 {
 		size, _ := s.downloaded()
 		if size > off {
 			bits := (size - off) * 8
@@ -272,6 +302,14 @@ func probeMP3(s *byteStream) (mediaInfo, error) {
 	}
 	info.dataStart = off
 	return info, nil
+}
+
+// samplesDuration 把源样本数换算成时长（截断到纳秒）。
+func samplesDuration(samples int64, rate int) time.Duration {
+	if samples <= 0 || rate <= 0 {
+		return 0
+	}
+	return time.Duration(samples) * time.Second / time.Duration(rate)
 }
 
 // scanMP3 从当前游标向后寻找第一个合法帧头，并把游标留在帧首。
@@ -373,8 +411,20 @@ func parseMP3Header(b []byte) (frameHeader, bool) {
 	}, true
 }
 
-// mp3XingFrames 查找帧首部的 Xing/Info 计数；VBR 文件用它得到精确时长。
-func mp3XingFrames(s *byteStream, frameOff int64, fh frameHeader) (int, bool) {
+// mp3XingTag 是 Xing/Info 头里与时长和裁剪相关的字段。
+type mp3XingTag struct {
+	frames    int
+	hasFrames bool
+	hasLAME   bool
+	delay     int // LAME 编码器延迟（源样本）
+	padding   int // LAME 尾部 padding（源样本）
+}
+
+// readMP3Xing 解析帧首部的 Xing/Info 计数与紧随其后的 LAME 扩展。
+// 字段顺序见 Xing 头规范：flags 后按位依次是 frames、bytes、TOC、quality，
+// 再之后才是 9 字节编码器串开头的 LAME 标签；delay/padding 位于 LAME 标签
+// 偏移 21..23（12-bit + 12-bit 大端打包）。
+func readMP3Xing(s *byteStream, frameOff int64, fh frameHeader) (mp3XingTag, bool) {
 	sideInfo := 32
 	if fh.channels == 1 {
 		sideInfo = 17
@@ -385,23 +435,71 @@ func mp3XingFrames(s *byteStream, frameOff int64, fh frameHeader) (int, bool) {
 			sideInfo = 9
 		}
 	}
-	if _, err := s.Seek(frameOff+4+int64(sideInfo), io.SeekStart); err != nil {
-		return 0, false
+	tagOff := frameOff + 4 + int64(sideInfo)
+	if _, err := s.Seek(tagOff, io.SeekStart); err != nil {
+		return mp3XingTag{}, false
 	}
 	var tag [8]byte
 	if _, err := io.ReadFull(s, tag[:]); err != nil {
-		return 0, false
+		return mp3XingTag{}, false
 	}
 	if string(tag[:4]) != "Xing" && string(tag[:4]) != "Info" {
-		return 0, false
+		return mp3XingTag{}, false
 	}
 	flags := binary.BigEndian.Uint32(tag[4:])
-	if flags&0x1 == 0 {
-		return 0, false
-	}
+	var out mp3XingTag
+	p := tagOff + 8
 	var b [4]byte
-	if _, err := io.ReadFull(s, b[:]); err != nil {
-		return 0, false
+	if flags&0x1 != 0 {
+		if _, err := io.ReadFull(s, b[:]); err != nil {
+			return mp3XingTag{}, false
+		}
+		out.frames = int(binary.BigEndian.Uint32(b[:]))
+		out.hasFrames = true
+		p += 4
 	}
-	return int(binary.BigEndian.Uint32(b[:])), true
+	if flags&0x2 != 0 {
+		p += 4
+	}
+	if flags&0x4 != 0 {
+		p += 100
+	}
+	if flags&0x8 != 0 {
+		p += 4
+	}
+
+	// LAME 扩展：9 字节编码器串、若干固定字段，delay/padding 在 [21..23]。
+	if _, err := s.Seek(p, io.SeekStart); err != nil {
+		return out, true
+	}
+	var lame [24]byte
+	if _, err := io.ReadFull(s, lame[:]); err != nil {
+		return out, true
+	}
+	if !plausibleLAMEEncoder(lame[:9]) {
+		return out, true
+	}
+	delay := int(lame[21])<<4 | int(lame[22])>>4
+	padding := int(lame[22]&0x0F)<<8 | int(lame[23])
+	// 合理的 LAME 延迟/padding 都远小于几个 MP3 帧；超出范围视为无扩展。
+	if delay+padding > 0 && delay+padding < 4*2880 {
+		out.hasLAME = true
+		out.delay = delay
+		out.padding = padding
+	}
+	return out, true
+}
+
+// plausibleLAMEEncoder 判断 9 字节编码器串是否像 LAME 标签：全部可打印且含字母。
+func plausibleLAMEEncoder(b []byte) bool {
+	letters := false
+	for _, c := range b {
+		if c < 0x20 || c > 0x7E {
+			return false
+		}
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+			letters = true
+		}
+	}
+	return letters
 }
