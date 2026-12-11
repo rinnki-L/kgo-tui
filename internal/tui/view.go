@@ -485,10 +485,7 @@ func (m Model) bottomLine1(innerW int, st player.PlayerState) (string, bottomGeo
 }
 
 func (m Model) imageDisplay() string {
-	if m.imageProtocol == "" {
-		return "自动"
-	}
-	return m.imageProtocol
+	return imageProtocolLabel(m.settings.ImageProtocol)
 }
 
 // modalButtonLabels 返回弹窗左右按钮文案与是否存在按钮行。

@@ -18,6 +18,38 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// TestPlanImageProtocolFollowsSetting 断言启动装配按设置选择强制协议：
+// 四种具体协议可强制，自动/关闭/空值/非法值交给自动探测。
+func TestPlanImageProtocolFollowsSetting(t *testing.T) {
+	cases := []struct {
+		setting string
+		proto   tea.ImageProtocol
+		force   bool
+	}{
+		{"", tea.ImageProtocolAuto, false},
+		{"auto", tea.ImageProtocolAuto, false},
+		{"kitty", tea.ImageProtocolKitty, true},
+		{"iterm2", tea.ImageProtocolITerm2, true},
+		{"sixel", tea.ImageProtocolSixel, true},
+		{"half", tea.ImageProtocolHalfBlocks, true},
+		{"off", tea.ImageProtocolAuto, false},
+		{"bogus", tea.ImageProtocolAuto, false},
+	}
+	for _, c := range cases {
+		plan := planImageProtocol(c.setting)
+		if plan.Protocol != c.proto || plan.Force != c.force {
+			t.Fatalf("planImageProtocol(%q) = {%v %v}, want {%v %v}", c.setting, plan.Protocol, plan.Force, c.proto, c.force)
+		}
+		opts := imageProgramOptions(c.setting)
+		if c.force && len(opts) != 1 {
+			t.Fatalf("imageProgramOptions(%q) 应返回 1 个强制选项，got %d", c.setting, len(opts))
+		}
+		if !c.force && len(opts) != 0 {
+			t.Fatalf("imageProgramOptions(%q) 不应强制协议，got %d 个选项", c.setting, len(opts))
+		}
+	}
+}
+
 func TestTUIOptionsInjectsSharedCacheAndAudioNotice(t *testing.T) {
 	paths := testPaths(t)
 	if err := paths.EnsureDirs(); err != nil {

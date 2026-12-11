@@ -115,23 +115,45 @@ func TestSettingsThemeAppliesImmediately(t *testing.T) {
 	}
 }
 
-func TestSettingsImageProtocolTwoValuesAndPersistence(t *testing.T) {
+func TestSettingsImageProtocolCycleAndPersistence(t *testing.T) {
 	store := &staticStore{load: config.DefaultSettings()}
 	m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(store)))
 	m = settingsCursorTo(t, m, 4)
 
-	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	// 从默认 auto 开始向右循环：kitty → iterm2 → sixel → half → off → auto。
+	want := []struct {
+		key   string
+		label string
+	}{
+		{"kitty", "Kitty"},
+		{"iterm2", "iTerm2"},
+		{"sixel", "Sixel"},
+		{"half", "半块"},
+		{"off", "关闭"},
+		{"auto", "自动"},
+	}
+	for _, w := range want {
+		next, cmd := press(t, m, keyPress(tea.KeyRight, ""))
+		m = execCmd(t, next, cmd)
+		if m.settings.ImageProtocol != w.key || m.imageProtocol != w.label {
+			t.Fatalf("图片协议 = %q/%q, want %q/%q", m.settings.ImageProtocol, m.imageProtocol, w.key, w.label)
+		}
+		if !strings.Contains(m.status, "下次启动生效") {
+			t.Fatalf("状态 = %q", m.status)
+		}
+		if store.saved == nil || store.saved.ImageProtocol != w.key {
+			t.Fatalf("图片协议未持久化：%+v, want %q", store.saved, w.key)
+		}
+	}
+
+	// 向左回绕：auto → off。
+	next, cmd := press(t, m, keyPress(tea.KeyLeft, ""))
 	m = execCmd(t, next, cmd)
-	if m.settings.ImageProtocol != "off" || m.imageProtocol != "关闭" {
-		t.Fatalf("图片协议 = %q/%q, want off/关闭", m.settings.ImageProtocol, m.imageProtocol)
+	if m.settings.ImageProtocol != "off" {
+		t.Fatalf("左移回绕后图片协议 = %q, want off", m.settings.ImageProtocol)
 	}
-	if !strings.Contains(m.status, "下次启动生效") {
-		t.Fatalf("状态 = %q", m.status)
-	}
-	if store.saved == nil || store.saved.ImageProtocol != "off" {
-		t.Fatalf("图片协议未持久化：%+v", store.saved)
-	}
-	// 再切一次回到自动，不出现 Kitty/Sixel 等不可选项。
+
+	// 全局 p 也走同一六值循环：off → auto。
 	m, _ = press(t, m, keyPress('p', "p"))
 	if m.settings.ImageProtocol != "auto" {
 		t.Fatalf("p 后图片协议 = %q, want auto", m.settings.ImageProtocol)
@@ -221,7 +243,7 @@ func TestSettingsFallbackUnavailableValues(t *testing.T) {
 		Quality:       "hires",
 		LyricsMode:    "karaoke",
 		Theme:         "weird",
-		ImageProtocol: "kitty",
+		ImageProtocol: "bogus",
 	}}
 	m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(store)))
 	if m.settings.Quality != "320" || m.quality != kugou.Quality320 {

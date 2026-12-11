@@ -24,6 +24,21 @@ type Settings struct {
 	Crossfeed       string    `json:"crossfeed"`           // 交叉馈送 "off"/"light"/"medium"/"strong"；旧配置缺省关闭
 }
 
+// ImageProtocolValues 是图片协议的合法持久化取值，顺序与设置页循环顺序一致：
+// 自动 → Kitty → iTerm2 → Sixel → 半块 → 关闭。
+// 空值与非法值在 Normalize 中一律回落 "auto"。
+var ImageProtocolValues = []string{"auto", "kitty", "iterm2", "sixel", "half", "off"}
+
+// ValidImageProtocol 报告 v 是否为受支持的图片协议取值。
+func ValidImageProtocol(v string) bool {
+	for _, p := range ImageProtocolValues {
+		if p == v {
+			return true
+		}
+	}
+	return false
+}
+
 // DefaultSettings 返回所有默认值。
 func DefaultSettings() Settings {
 	return Settings{
@@ -65,7 +80,8 @@ func (s Settings) Normalize() Settings {
 	if s.LyricsMode == "" {
 		s.LyricsMode = d.LyricsMode
 	}
-	if s.ImageProtocol == "" {
+	// 图片协议：空值（旧配置缺省）与非法值一律回落默认自动。
+	if !ValidImageProtocol(s.ImageProtocol) {
 		s.ImageProtocol = d.ImageProtocol
 	}
 	if s.HTTPConcurrency <= 0 {

@@ -47,7 +47,7 @@ func run() int {
 	if app.Desktop != nil {
 		opts = append(opts, tui.WithDesktopPort(&desktopPortAdapter{rt: app.Desktop}))
 	}
-	program := tea.NewProgram(tui.New(app.Playback, opts...))
+	program := tea.NewProgram(tui.New(app.Playback, opts...), imageProgramOptions(app.Settings.ImageProtocol)...)
 	// MPRIS 请求经 program.Send 进入 TUI 主循环，与键盘走同一套播放/队列路径。
 	if app.Desktop != nil {
 		app.Desktop.setSender(program.Send)
@@ -105,4 +105,50 @@ func tuiOptions(a *app) []tui.Option {
 		opts = append(opts, tui.WithStartupNotice(startupAudioFallback))
 	}
 	return opts
+}
+
+// imageProtocolLaunch 描述启动时如何把设置里的图片协议交给 Bubble Tea：
+// Protocol 是最终协议，Force 为 true 表示用 tea.WithImageProtocol 强制指定，
+// 为 false 表示交给 Bubble Tea 自动探测（auto/off）。
+type imageProtocolLaunch struct {
+	Protocol tea.ImageProtocol
+	Force    bool
+}
+
+// planImageProtocol 把持久化设置映射为启动参数。
+//
+// Bubble Tea v2 的协议选择依据（模块源码，go env GOMODCACHE 下
+// charm.land/bubbletea/v2@v2.3.0）：
+//   - options.go:165-169 WithImageProtocol 直接写 Program.imageProtocol 字段；
+//   - tea.go:635-636 该字段即「图像如何绘制」；
+//   - image_detect.go:206-213 finishImageQuery 在 imageProtocol != Auto 时
+//     直接采用它、跳过探测；image_detect.go:92 非 Auto 时也不再发探测查询。
+//
+// 结论：Kitty / iTerm2 / Sixel / 半块四种协议都可以被强制指定；自动则完全交由
+// 探测。关闭不是一种协议，而是在渲染层不放 View.Images（见 tui viewImages），
+// 启动层按自动处理即可。
+func planImageProtocol(setting string) imageProtocolLaunch {
+	switch setting {
+	case "kitty":
+		return imageProtocolLaunch{Protocol: tea.ImageProtocolKitty, Force: true}
+	case "iterm2":
+		return imageProtocolLaunch{Protocol: tea.ImageProtocolITerm2, Force: true}
+	case "sixel":
+		return imageProtocolLaunch{Protocol: tea.ImageProtocolSixel, Force: true}
+	case "half":
+		return imageProtocolLaunch{Protocol: tea.ImageProtocolHalfBlocks, Force: true}
+	default:
+		// auto、off、空值与非法值都交给自动探测；off 的图像抑制在 UI 层完成。
+		return imageProtocolLaunch{Protocol: tea.ImageProtocolAuto, Force: false}
+	}
+}
+
+// imageProgramOptions 返回启动 Program 时应追加的图像协议选项；
+// 只有具体协议才生成强制选项，自动/关闭返回 nil。
+func imageProgramOptions(setting string) []tea.ProgramOption {
+	plan := planImageProtocol(setting)
+	if !plan.Force {
+		return nil
+	}
+	return []tea.ProgramOption{tea.WithImageProtocol(plan.Protocol)}
 }

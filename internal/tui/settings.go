@@ -29,6 +29,53 @@ var (
 	crossfeedLabels = [4]string{"关闭", "轻", "中", "强"}
 )
 
+// imageProtocolLabels 是图片协议的中文展示文案，键与 config.ImageProtocolValues 一致。
+var imageProtocolLabels = map[string]string{
+	"auto":   "自动",
+	"kitty":  "Kitty",
+	"iterm2": "iTerm2",
+	"sixel":  "Sixel",
+	"half":   "半块",
+	"off":    "关闭",
+}
+
+// imageProtocolLabel 把持久化取值映射为中文标签；未知值按自动处理。
+func imageProtocolLabel(v string) string {
+	if label, ok := imageProtocolLabels[v]; ok {
+		return label
+	}
+	return imageProtocolLabels["auto"]
+}
+
+// nextImageProtocol 在 6 个协议间循环，delta 为 ±1；未知起点按自动。
+func nextImageProtocol(v string, delta int) string {
+	n := len(config.ImageProtocolValues)
+	idx := 0
+	for i, key := range config.ImageProtocolValues {
+		if key == v {
+			idx = i
+			break
+		}
+	}
+	idx = (idx + delta%n + n) % n
+	return config.ImageProtocolValues[idx]
+}
+
+// imageProtocolHint 返回某协议的补充说明，用于提示终端支持边界。
+// 只有具体协议依赖终端能力；半块是彩色终端的最低保证；关闭则完全不显示。
+func imageProtocolHint(v string) string {
+	switch v {
+	case "kitty", "iterm2", "sixel":
+		return "（需终端支持，不支持则不显示图片，可改回自动）"
+	case "half":
+		return "（半块字符，彩色终端始终可用）"
+	case "off":
+		return "（不显示任何图片）"
+	default:
+		return ""
+	}
+}
+
 // equalizerFreqLabels 是 10 段 EQ 的频率标签，与 player.EqualizerBands 对齐。
 var equalizerFreqLabels = [player.EqualizerBands]string{
 	"31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
@@ -206,6 +253,7 @@ func settingsSaveCmd(store SettingsStore, s config.Settings) tea.Cmd {
 // applySettings 把加载到的偏好收敛到 UI 可用值；不可用值回落并记录提示。
 func (m *Model) applySettings() {
 	var notes []string
+	rawProtocol := m.settings.ImageProtocol
 	s := m.settings.Normalize()
 
 	switch s.Quality {
@@ -235,18 +283,11 @@ func (m *Model) applySettings() {
 		s.Theme = themeModeSetting(m.theme.Mode)
 		notes = append(notes, "主题值不可用，已回落到当前主题")
 	}
-	switch s.ImageProtocol {
-	case "off":
-		m.imageProtocol = "关闭"
-	case "auto", "":
-		s.ImageProtocol = "auto"
-		m.imageProtocol = "自动"
-	default:
-		// 本页只保留自动/关闭；其余历史值按自动处理并告知。
-		s.ImageProtocol = "auto"
-		m.imageProtocol = "自动"
-		notes = append(notes, "图片协议 "+s.ImageProtocol+" 不在本页可选项，已按自动处理")
+	// Normalize 已把非法值与空值收敛到 auto；这里再补一条针对非法值的回落提示。
+	if rawProtocol != "" && !config.ValidImageProtocol(rawProtocol) {
+		notes = append(notes, "图片协议 "+rawProtocol+" 不可用，已按自动处理")
 	}
+	m.imageProtocol = imageProtocolLabel(s.ImageProtocol)
 	m.settings = s
 	m.quality = qualityForSetting(s.Quality)
 	m.syncQueueShuffle()
@@ -364,14 +405,9 @@ func (m *Model) adjustSettings(delta int) tea.Cmd {
 		}
 		return tea.ClearScreen
 	case 4:
-		if m.settings.ImageProtocol == "off" {
-			m.settings.ImageProtocol = "auto"
-			m.imageProtocol = "自动"
-		} else {
-			m.settings.ImageProtocol = "off"
-			m.imageProtocol = "关闭"
-		}
-		m.status = "图片协议：" + m.imageProtocol + "（下次启动生效）"
+		m.settings.ImageProtocol = nextImageProtocol(m.settings.ImageProtocol, delta)
+		m.imageProtocol = imageProtocolLabel(m.settings.ImageProtocol)
+		m.status = "图片协议：" + m.imageProtocol + imageProtocolHint(m.settings.ImageProtocol) + "（下次启动生效）"
 	case settingsVolumeRow:
 		return m.setVolumePercent(m.volume + delta*volumeStep)
 	case settingsVersionRow:
@@ -423,19 +459,14 @@ func (m *Model) syncQueueShuffle() {
 	m.queue.SetShuffle(m.settings.Shuffle)
 }
 
-// cycleImageProtocolSetting 让全局 p 只写自动/关闭两种偏好并持久化。
+// cycleImageProtocolSetting 让全局 p 在六种图片协议间循环（自动/Kitty/iTerm2/Sixel/半块/关闭）并持久化。
 func (m *Model) cycleImageProtocolSetting() tea.Cmd {
 	if m.settingsSaving {
 		return nil
 	}
-	if m.settings.ImageProtocol == "off" {
-		m.settings.ImageProtocol = "auto"
-		m.imageProtocol = "自动"
-	} else {
-		m.settings.ImageProtocol = "off"
-		m.imageProtocol = "关闭"
-	}
-	m.status = "图片协议偏好：" + m.imageProtocol + "（下次启动生效）"
+	m.settings.ImageProtocol = nextImageProtocol(m.settings.ImageProtocol, 1)
+	m.imageProtocol = imageProtocolLabel(m.settings.ImageProtocol)
+	m.status = "图片协议偏好：" + m.imageProtocol + imageProtocolHint(m.settings.ImageProtocol) + "（下次启动生效）"
 	return m.persistSettings()
 }
 
@@ -522,10 +553,7 @@ func (m Model) settingsRowValues() [settingsRows][3]string {
 	rows[2] = [3]string{"随机播放", onOff(m.settings.Shuffle), "‹ " + onOff(m.settings.Shuffle) + " ›"}
 	themeValue := themeLabel(m.settings.Theme)
 	rows[3] = [3]string{"主题", themeValue, "‹ " + themeValue + " ›"}
-	imageValue := m.imageProtocol
-	if imageValue == "" {
-		imageValue = "自动"
-	}
+	imageValue := imageProtocolLabel(m.settings.ImageProtocol)
 	rows[4] = [3]string{"图片协议", imageValue, "‹ " + imageValue + " ›（下次启动）"}
 	volume := fmt.Sprintf("%d%%", m.volume)
 	rows[settingsVolumeRow] = [3]string{"音量", volume, "‹ " + volume + " ›（即时保存）"}
@@ -602,6 +630,9 @@ func settingsNotes(m Model) []string {
 	}
 	if m.settingsCursor == 1 {
 		notes = append(notes, "歌词模式：原文/翻译/罗马音/组合循环，即时生效")
+	}
+	if m.settingsCursor == 4 {
+		notes = append(notes, "图片协议：自动/Kitty/iTerm2/Sixel/半块/关闭循环；具体协议需终端支持，半块彩色终端始终可用")
 	}
 	if m.settingsCursor == settingsEqualizerRow {
 		notes = append(notes, "均衡器：←/→ 选段 · +/- 1 dB（-12..+12）· 0/m 复位 · x 全平")

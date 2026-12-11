@@ -280,3 +280,61 @@ func TestSettingsCrossfeedOldConfigCompatible(t *testing.T) {
 		t.Fatalf("旧配置其它字段读取错误: %+v", s)
 	}
 }
+
+// TestSettingsImageProtocolValuesLegality 验证六种合法取值都能往返，非法值回落 auto。
+func TestSettingsImageProtocolValuesLegality(t *testing.T) {
+	for _, v := range []string{"auto", "kitty", "iterm2", "sixel", "half", "off"} {
+		if !ValidImageProtocol(v) {
+			t.Fatalf("ValidImageProtocol(%q) = false, want true", v)
+		}
+		s := Settings{ImageProtocol: v}.Normalize()
+		if s.ImageProtocol != v {
+			t.Fatalf("Normalize(%q) = %q, want 保留", v, s.ImageProtocol)
+		}
+	}
+	for _, v := range []string{"bogus", "KITTY", "off ", "half-block"} {
+		if ValidImageProtocol(v) {
+			t.Fatalf("ValidImageProtocol(%q) = true, want false", v)
+		}
+		if got := (Settings{ImageProtocol: v}).Normalize().ImageProtocol; got != "auto" {
+			t.Fatalf("非法图片协议 %q 回落 = %q, want auto", v, got)
+		}
+	}
+}
+
+// TestSettingsImageProtocolOldConfigDefaultAuto 旧配置缺省 image_protocol 时应为 auto。
+func TestSettingsImageProtocolOldConfigDefaultAuto(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"quality":"320"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if s.ImageProtocol != "auto" {
+		t.Fatalf("缺省图片协议 = %q, want auto", s.ImageProtocol)
+	}
+}
+
+// TestSettingsImageProtocolPersistence 验证非法值落盘时也被规范化，读回为 auto。
+func TestSettingsImageProtocolPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := SaveSettings(path, Settings{ImageProtocol: "bogus"}); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"image_protocol": "auto"`) {
+		t.Fatalf("落盘应规范化为 auto: %s", data)
+	}
+	loaded, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if loaded.ImageProtocol != "auto" {
+		t.Fatalf("读回图片协议 = %q, want auto", loaded.ImageProtocol)
+	}
+}

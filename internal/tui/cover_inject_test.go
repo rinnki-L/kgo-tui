@@ -53,6 +53,38 @@ func newPNGServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// TestViewImagesRespectsImageProtocol 验证渲染层只按设置过滤图片：关闭时不放任何
+// View.Images，其余协议（自动/Kitty/iTerm2/Sixel/半块）都照常放入，由 Bubble Tea
+// 按（强制的）协议绘制。协议是否被终端支持由启动层决定，UI 层不做臆测。
+func TestViewImagesRespectsImageProtocol(t *testing.T) {
+	srv := newPNGServer(t)
+	cache := imagecache.New(imagecache.Options{Client: srv.Client(), Concurrency: 2})
+	base := New(player.NewFake(), WithImageCache(cache))
+	next, _ := base.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m := next.(Model)
+	m.nowSong = kugou.Song{Title: "测试曲目", CoverURL: srv.URL + "/cover.png"}
+	cmd := m.refreshCover(m.nowSong)
+	if cmd == nil {
+		t.Fatal("应发起封面加载")
+	}
+	next, _ = m.Update(cmd())
+	m = next.(Model)
+	if m.cover.img == nil {
+		t.Fatalf("封面未加载：%+v", m.cover)
+	}
+
+	m.settings.ImageProtocol = "off"
+	if imgs := m.viewImages(); len(imgs) != 0 {
+		t.Fatalf("关闭时 viewImages = %+v, want 空", imgs)
+	}
+	for _, p := range []string{"auto", "kitty", "iterm2", "sixel", "half"} {
+		m.settings.ImageProtocol = p
+		if imgs := m.viewImages(); len(imgs) == 0 {
+			t.Fatalf("协议 %q 时 viewImages 应为非空", p)
+		}
+	}
+}
+
 func TestWithImageCacheFeedsViewImages(t *testing.T) {
 	srv := newPNGServer(t)
 	cache := imagecache.New(imagecache.Options{Client: srv.Client(), Concurrency: 2})
