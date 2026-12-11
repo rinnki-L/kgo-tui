@@ -786,9 +786,10 @@ func (m *Model) onPlayResult(msg playResultMsg) tea.Cmd {
 		}
 		if errors.Is(msg.err, kugou.ErrQualityUnavailable) {
 			if m.quality == kugou.QualityHiRes {
-				m.status = "该曲不支持 Hi-Res，FLAC 与 320K 回退也未取到地址 · 设置页可改音质后重试 · n 手动下一首"
+				m.status = "该曲不支持 Hi-Res，FLAC/320K/128K 回退也未取到地址 · 设置页可改音质后重试 · n 手动下一首"
 			} else {
-				m.status = "该曲不支持所选音质 · 设置页可改音质后重试 · n 手动下一首"
+				m.status = fmt.Sprintf("该曲不支持 %s 且无更低可用音质 · 设置页可改音质后重试 · n 手动下一首",
+					qualityLabel(m.quality))
 			}
 			return nil
 		}

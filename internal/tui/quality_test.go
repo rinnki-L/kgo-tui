@@ -487,7 +487,123 @@ func TestHiResAllFallbacksFailShowsNextStep(t *testing.T) {
 			t.Errorf("失败提示缺少 %q：%q", want, m.status)
 		}
 	}
-	if len(api.requested) != 3 {
-		t.Fatalf("取链次数 = %v, want HiRes/FLAC/320 各一次", api.requested)
+	if len(api.requested) != 4 {
+		t.Fatalf("取链次数 = %v, want HiRes/FLAC/320/128 各一次", api.requested)
+	}
+	for i, want := range []kugou.Quality{kugou.QualityHiRes, kugou.QualityFLAC, kugou.Quality320, kugou.Quality128} {
+		if api.requested[i] != want {
+			t.Fatalf("取链序列 = %v, 第 %d 位应为 %v", api.requested, i, want)
+		}
+	}
+}
+
+// chainAPI 按档位表决定每个音质是否可用，并记录请求顺序；用于验证任意起始档
+// 的“从所选档向下取最高可用档”行为（不依赖网络）。
+type chainAPI struct {
+	*waveAPI
+	available map[kugou.Quality]bool
+	requested []kugou.Quality
+}
+
+func (a *chainAPI) SongURL(_ context.Context, song kugou.Song, q kugou.Quality) (kugou.AudioSource, error) {
+	a.requested = append(a.requested, q)
+	if !a.available[q] {
+		return kugou.AudioSource{}, fmt.Errorf("该档不可用: %w", kugou.ErrQualityUnavailable)
+	}
+	return kugou.AudioSource{
+		URL: "https://example.invalid/" + song.Hash, Format: "mp3",
+		ExpiresAt: time.Now().Add(10 * time.Minute), Size: 1 << 20,
+	}, nil
+}
+
+// qualityModel 用指定音质档构造并初始化一个可起播的模型。
+func qualityModel(t *testing.T, api kugou.MusicAPI, setting string) Model {
+	t.Helper()
+	settings := config.DefaultSettings()
+	settings.Quality = setting
+	store := &staticStore{load: settings}
+	m := New(player.NewFake(), WithAPI(api), WithSettingsStore(store), WithAuthState(true))
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	return execCmd(t, next.(Model), next.(Model).Init())
+}
+
+func TestQualityDowngradeToBestAvailable(t *testing.T) {
+	cases := []struct {
+		name      string
+		setting   string
+		want      kugou.Quality
+		available map[kugou.Quality]bool
+		actual    kugou.Quality
+	}{
+		{"选 Hi-Res 只有 FLAC", "high", kugou.QualityHiRes, map[kugou.Quality]bool{kugou.QualityFLAC: true}, kugou.QualityFLAC},
+		{"选 Hi-Res 只有 320", "high", kugou.QualityHiRes, map[kugou.Quality]bool{kugou.Quality320: true}, kugou.Quality320},
+		{"选 Hi-Res 只有 128", "high", kugou.QualityHiRes, map[kugou.Quality]bool{kugou.Quality128: true}, kugou.Quality128},
+		{"选 FLAC 只有 320", "flac", kugou.QualityFLAC, map[kugou.Quality]bool{kugou.Quality320: true}, kugou.Quality320},
+		{"选 320 只有 128", "320", kugou.Quality320, map[kugou.Quality]bool{kugou.Quality128: true}, kugou.Quality128},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			api := &chainAPI{waveAPI: newWaveAPI(1, 1), available: c.available}
+			m := qualityModel(t, api, c.setting)
+			next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+			m = execCmd(t, next, cmd)
+
+			if m.nowPlaying == "" {
+				t.Fatalf("应起播，status=%q", m.status)
+			}
+			wantStatus := fmt.Sprintf("该曲不支持 %s，已按 %s 播放", qualityLabel(c.want), qualityLabel(c.actual))
+			if !strings.Contains(m.status, wantStatus) {
+				t.Errorf("降级提示 = %q，期望含 %q", m.status, wantStatus)
+			}
+			if !strings.Contains(m.status, "设置页可改音质") {
+				t.Errorf("降级提示应给出下一步：%q", m.status)
+			}
+			if len(api.requested) == 0 || api.requested[0] != c.want {
+				t.Fatalf("首次取链档位 = %v，want 起始 %v", api.requested, c.want)
+			}
+			for _, q := range api.requested {
+				if q > c.want {
+					t.Errorf("不应向上尝试：请求 %v 高于起始 %v", qualityLabel(q), qualityLabel(c.want))
+				}
+			}
+		})
+	}
+}
+
+func TestQualityAvailableNoDowngradeNotice(t *testing.T) {
+	// 选中档可用：直接起播，不得出现“该曲不支持 / 已按”的降级提示。
+	api := &chainAPI{waveAPI: newWaveAPI(1, 1), available: map[kugou.Quality]bool{kugou.QualityHiRes: true}}
+	m := qualityModel(t, api, "high")
+	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+
+	if m.nowPlaying == "" {
+		t.Fatalf("Hi-Res 可用时应直接起播，status=%q", m.status)
+	}
+	if strings.Contains(m.status, "该曲不支持") || strings.Contains(m.status, "已按") {
+		t.Errorf("不应出现降级提示：%q", m.status)
+	}
+	if len(api.requested) != 1 || api.requested[0] != kugou.QualityHiRes {
+		t.Errorf("取链序列 = %v，want 仅 HiRes", api.requested)
+	}
+}
+
+func TestQualityAllUnavailableReportsError(t *testing.T) {
+	// 选 320，歌曲连 128 都没有：报错且不起播，不播放错误内容。
+	api := &chainAPI{waveAPI: newWaveAPI(1, 1), available: map[kugou.Quality]bool{}}
+	m := qualityModel(t, api, "320")
+	next, cmd := press(t, m, keyPress(tea.KeyEnter, ""))
+	m = execCmd(t, next, cmd)
+
+	if m.nowPlaying != "" {
+		t.Fatalf("全不可用不应起播：%q", m.nowPlaying)
+	}
+	for _, want := range []string{"该曲不支持 320K", "设置页可改音质", "n 手动下一首"} {
+		if !strings.Contains(m.status, want) {
+			t.Errorf("错误提示缺少 %q：%q", want, m.status)
+		}
+	}
+	if len(api.requested) != 2 || api.requested[0] != kugou.Quality320 || api.requested[1] != kugou.Quality128 {
+		t.Errorf("取链序列 = %v，want [320 128]", api.requested)
 	}
 }

@@ -1,6 +1,7 @@
 package kugou
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -96,4 +97,80 @@ func verifySongURLQuality(q Quality, format string, bitRate int64) error {
 		}
 	}
 	return nil
+}
+
+// qualityName 把档位转成面向用户可读的名字，用于取链降级时的错误与提示。
+func qualityName(q Quality) string {
+	switch q {
+	case Quality128:
+		return "128K"
+	case Quality320:
+		return "320K"
+	case QualityFLAC:
+		return "FLAC"
+	case QualityHiRes:
+		return "Hi-Res"
+	default:
+		return fmt.Sprintf("未知档位(%d)", int(q))
+	}
+}
+
+// qualityChain 返回从所选档 want 起、向下到 128K 的候选档位（高→低）。
+// 取链时按这个顺序逐档尝试，取到该歌曲实际可用的最高档。
+//
+//	Hi-Res → FLAC → 320 → 128
+//	FLAC   → 320 → 128
+//	320    → 128
+//	128    → 128
+//
+// 档位顺序以 models.go 的 Quality 常量定义为准（128 < 320 < FLAC < HiRes）。
+func qualityChain(want Quality) []Quality {
+	switch want {
+	case QualityHiRes:
+		return []Quality{QualityHiRes, QualityFLAC, Quality320, Quality128}
+	case QualityFLAC:
+		return []Quality{QualityFLAC, Quality320, Quality128}
+	case Quality320:
+		return []Quality{Quality320, Quality128}
+	case Quality128:
+		return []Quality{Quality128}
+	default:
+		return nil
+	}
+}
+
+// SongURLer 只暴露取链所需的最小能力，便于降级逻辑独立测试与复用。
+// *Client 与上层 MusicAPI 都满足该接口。
+type SongURLer interface {
+	SongURL(ctx context.Context, song Song, q Quality) (AudioSource, error)
+}
+
+// SongURLBestAvailable 从所选档 want 起，按 qualityChain 向下逐档取链，
+// 返回该歌曲实际可用的最高档（actual）与对应地址。
+//
+//   - 选中档可用：直接返回，actual == want，不算降级。
+//   - 选中档不可用（ErrQualityUnavailable）：继续向下尝试，直到某档可用。
+//   - 遇到其它错误（网络、未登录、无版权、加密等）：立即返回，不换档掩盖。
+//   - 各档全部不可用：返回错误，带可读原因，并 %w 包装最后一个
+//     ErrQualityUnavailable，供上层用 errors.Is 识别。
+//
+// 只向“更低”档回退，绝不会把某个低档当作高一级播放：SongURL 自身已对内容
+// 是否达到请求档位做了证伪，本函数只在确认不可用后换档。
+func SongURLBestAvailable(ctx context.Context, api SongURLer, song Song, want Quality) (AudioSource, Quality, error) {
+	chain := qualityChain(want)
+	if len(chain) == 0 {
+		return AudioSource{}, want, fmt.Errorf("不支持的音质档位 %d", want)
+	}
+	var last error
+	for _, q := range chain {
+		src, err := api.SongURL(ctx, song, q)
+		if err == nil {
+			return src, q, nil
+		}
+		if !errors.Is(err, ErrQualityUnavailable) {
+			return AudioSource{}, want, err
+		}
+		last = err
+	}
+	return AudioSource{}, want, fmt.Errorf("该歌曲在 %s 及以下各档均无可用音质: %w", qualityName(want), last)
 }

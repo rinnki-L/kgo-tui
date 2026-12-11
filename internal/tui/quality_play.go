@@ -2,8 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
 )
@@ -16,9 +14,13 @@ type qualityFallbackNotice struct {
 	to   kugou.Quality
 }
 
-// fetchPlaybackSource 取播放地址；Hi-Res 不可用时自动尝试 FLAC、再退 320K，
-// 并把降级结果投递到 notices。降级绝不静默：起播后状态栏会说明本次实际档位
-// 和下一步。写操作与取链都不自动重试同一请求，这里换的是音质档位。
+// fetchPlaybackSource 取播放地址。从所选档 want 起按 Hi-Res → FLAC → 320 → 128
+// 逐档向下（由 kugou.SongURLBestAvailable 决定顺序），取该歌曲实际可用的最高档。
+// 选中档可用时不产生降级提示；发生降级时把 from/to 投递到 notices，起播后由
+// onPlayResult 明确告知本次实际档位。降级绝不静默。
+//
+// 写操作与取链都不自动重试同一请求，这里换的是音质档位；非“该档不可用”的错误
+// （网络、未登录、无版权等）直接返回，不靠换档掩盖。
 func fetchPlaybackSource(
 	ctx context.Context,
 	api kugou.MusicAPI,
@@ -26,31 +28,17 @@ func fetchPlaybackSource(
 	want kugou.Quality,
 	notices chan<- qualityFallbackNotice,
 ) (kugou.AudioSource, error) {
-	src, err := api.SongURL(ctx, song, want)
-	if err == nil {
-		return src, nil
-	}
-	if want != kugou.QualityHiRes || !errors.Is(err, kugou.ErrQualityUnavailable) {
+	src, actual, err := kugou.SongURLBestAvailable(ctx, api, song, want)
+	if err != nil {
 		return kugou.AudioSource{}, err
 	}
-	var last error
-	for _, alt := range []kugou.Quality{kugou.QualityFLAC, kugou.Quality320} {
-		src, altErr := api.SongURL(ctx, song, alt)
-		if altErr == nil {
-			if notices != nil {
-				select {
-				case notices <- qualityFallbackNotice{hash: song.Hash, from: want, to: alt}:
-				default:
-				}
-			}
-			return src, nil
+	if actual != want && notices != nil {
+		select {
+		case notices <- qualityFallbackNotice{hash: song.Hash, from: want, to: actual}:
+		default:
 		}
-		last = altErr
 	}
-	if last == nil {
-		last = err
-	}
-	return kugou.AudioSource{}, fmt.Errorf("Hi-Res 不可用，FLAC 与 320K 回退也失败：%w", last)
+	return src, nil
 }
 
 // takeQualityFallback 取走指定曲目的降级提示；其他曲目的陈旧提示丢弃。
