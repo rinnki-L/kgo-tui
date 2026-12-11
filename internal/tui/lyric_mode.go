@@ -6,6 +6,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
+	"github.com/rinnki-L/kgo-tui/internal/player"
 )
 
 // 歌词模式的持久化取值与展示文案，顺序即 l 循环顺序：
@@ -138,56 +139,235 @@ func lyricPanelText(line kugou.LyricLine, mode lyricMode) string {
 	return line.Text
 }
 
-// lyricRowGroup 渲染一条歌词在沉浸页中的主行与副行。
-func (m Model) lyricRowGroup(line kugou.LyricLine, pos time.Duration, current bool) []string {
+// lyricCurrentMarker 是当前行的可见标记：16 色终端也能与相邻行区分，
+// 不只依赖 Accent 颜色。
+const lyricCurrentMarker = "▸ "
+
+// lyricRow 是沉浸歌词窗口中的一行及其来源歌词索引；index 为 -1 表示占位空行。
+type lyricRow struct {
+	text  string
+	index int
+}
+
+// lyricFadeText 按与当前行的距离选择渐隐档位：1 行近、2 行中、更远最淡。
+func (m Model) lyricFadeText(dist int, text string) string {
+	switch {
+	case dist <= 1:
+		return m.ui.LyricNear(text)
+	case dist == 2:
+		return m.ui.LyricMid(text)
+	default:
+		return m.ui.LyricFar(text)
+	}
+}
+
+// lyricHeights 返回每条歌词在沉浸页占用的行数（主行 1 行 + 副行）。
+func (m Model) lyricHeights() []int {
+	heights := make([]int, len(m.lyric.lines))
+	for i, line := range m.lyric.lines {
+		heights[i] = 1 + len(lyricModeLayers(line, m.lyric.mode).subs)
+	}
+	return heights
+}
+
+// lyricRowGroup 渲染一条歌词在沉浸页中的主行与副行。dist 是与当前行的距离，
+// 0 表示当前行（Accent+加粗+▸），其余按距离渐隐；width 是可用的纯文本宽度。
+func (m Model) lyricRowGroup(line kugou.LyricLine, pos time.Duration, dist, width int) []string {
 	layers := lyricModeLayers(line, m.lyric.mode)
-	rows := []string{m.renderLyricMainLine(line, pos, current)}
+	current := dist == 0
+	var main string
+	if current && width > 0 && displayWidth(line.Text)+displayWidth(lyricCurrentMarker) > width {
+		// 当前行过长时放弃逐字高亮，先截断，避免整屏换行错位。
+		main = m.ui.AccentBold(lyricCurrentMarker + truncateText(line.Text, max(1, width-displayWidth(lyricCurrentMarker))))
+	} else if current {
+		main = m.ui.AccentBold(lyricCurrentMarker) + m.renderLyricMainLine(line, pos, true)
+	} else {
+		main = m.lyricFadeText(dist, truncateText(line.Text, max(1, width)))
+	}
+	rows := []string{main}
 	for _, sub := range layers.subs {
-		text := sub
-		if !current {
-			text = truncateText(sub, max(1, m.width-4))
-			rows = append(rows, m.ui.Faint(text))
+		if current {
+			rows = append(rows, m.ui.Muted(truncateText(sub, max(1, width))))
 			continue
 		}
-		rows = append(rows, m.ui.Muted(text))
+		rows = append(rows, m.lyricFadeText(dist+1, truncateText(sub, max(1, width))))
 	}
 	return rows
 }
 
-// lyricWindow 选出一段以当前行为中心、总行数不超过 n 的歌词窗口。
-func (m Model) lyricWindow(n, idx int, pos time.Duration) []string {
-	groups := make([][]string, len(m.lyric.lines))
-	for i := range m.lyric.lines {
-		groups[i] = m.lyricRowGroup(m.lyric.lines[i], pos, i == idx)
+// lyricTargetTop 返回“当前行垂直居中”时窗口的虚拟起始行：取当前行之前的
+// 全部行数，再减去上下留白的一半。起始行可以为负，负值/越界部分渲染为
+// 空行，这样首行与末行也能真正居中，而不是被顶到窗口边缘。
+func lyricTargetTop(heights []int, n, idx, offset int) int {
+	if len(heights) == 0 || n < 1 {
+		return 0
 	}
-	start, end := idx, idx
-	rows := len(groups[idx])
-	// 上下交替扩展，优先向上，保证当前行尽量居中。
-	for {
-		added := false
-		if start > 0 && rows+len(groups[start-1]) <= n {
-			start--
-			rows += len(groups[start])
-			added = true
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(heights) {
+		idx = len(heights) - 1
+	}
+	prefix := 0
+	for i := 0; i < idx; i++ {
+		prefix += heights[i]
+	}
+	// 主行（当前组的第一行）对齐窗口中心；副行自然排在它下面。
+	return prefix - (n-1)/2 + offset
+}
+
+// lyricTopFor 返回本帧应显示的窗口起始行。暂停/空闲直接对齐目标，不保留
+// 动画中间态，避免低频 tick 下缓慢爬行；播放中才使用缓动位置。
+func (m Model) lyricTopFor(n, idx int, heights []int) int {
+	target := lyricTargetTop(heights, n, idx, m.lyricScrollOffset)
+	if !m.lyricScrollInit || playerState(m.playback).Status != player.StatusPlaying {
+		return target
+	}
+	total := 0
+	for _, h := range heights {
+		total += h
+	}
+	return clampInt(m.lyricScroll, -n, total)
+}
+
+// advanceLyricScroll 把滚动窗口向目标缓动一到三行；只在播放中调用，
+// 复用现有 tick，不新开定时器。暂停/空闲时直接对齐，避免抖动。
+func (m *Model) advanceLyricScroll() {
+	if !m.immersive || m.playback == nil {
+		return
+	}
+	n := immersiveLyricHeight(m.height)
+	if n < 1 {
+		return
+	}
+	st := m.playback.State()
+	if len(m.lyric.lines) == 0 {
+		m.lyricScroll, m.lyricScrollInit = 0, true
+		return
+	}
+	idx := currentLyricIndex(m.lyric.lines, st.Position)
+	if idx < 0 {
+		idx = 0
+	}
+	heights := m.lyricHeights()
+	target := lyricTargetTop(heights, n, idx, m.lyricScrollOffset)
+	if !m.lyricScrollInit || st.Status != player.StatusPlaying {
+		m.lyricScroll, m.lyricScrollInit = target, true
+		return
+	}
+	diff := target - m.lyricScroll
+	if diff == 0 {
+		return
+	}
+	step := diff / 3
+	switch {
+	case step == 0 && diff > 0:
+		step = 1
+	case step == 0 && diff < 0:
+		step = -1
+	case step > 3:
+		step = 3
+	case step < -3:
+		step = -3
+	}
+	m.lyricScroll += step
+	if (diff > 0 && m.lyricScroll > target) || (diff < 0 && m.lyricScroll < target) {
+		m.lyricScroll = target
+	}
+}
+
+// adjustLyricScroll 供 j/k 与 Ctrl+↑/↓ 微调视图偏移；正值向下看后续歌词。
+func (m *Model) adjustLyricScroll(delta int) {
+	n := immersiveLyricHeight(m.height)
+	if n < 1 {
+		return
+	}
+	m.lyricScrollOffset = clampInt(m.lyricScrollOffset+delta, -n, n)
+	if delta < 0 {
+		m.status = "歌词视图上移 1 行 · j/k 微调"
+	} else {
+		m.status = "歌词视图下移 1 行 · j/k 微调"
+	}
+}
+
+// resetLyricScroll 在切歌时清掉滚动与手动偏移，避免旧曲位置带到新曲。
+func (m *Model) resetLyricScroll() {
+	m.lyricScroll = 0
+	m.lyricScrollInit = false
+	m.lyricScrollOffset = 0
+}
+
+// immersiveLyricHeight 按终端高度决定歌词窗口行数（3/5/7）。
+func immersiveLyricHeight(h int) int {
+	switch {
+	case h < 22:
+		return 3
+	case h < 30:
+		return 5
+	}
+	return 7
+}
+
+// immersiveLyricRows 生成以当前行居中的歌词窗口，并保留每一行来源索引，
+// 供渲染与鼠标命中测试共用同一份布局。
+func (m Model) immersiveLyricRows(n int, pos time.Duration) []lyricRow {
+	if n < 1 {
+		return nil
+	}
+	if placeholder := m.lyricLoadingLines(0, n); placeholder != nil {
+		rows := make([]lyricRow, 0, n)
+		for _, text := range placeholder {
+			rows = append(rows, lyricRow{text: text, index: -1})
 		}
-		if end+1 < len(groups) && rows+len(groups[end+1]) <= n {
-			end++
-			rows += len(groups[end])
-			added = true
+		return rows
+	}
+	idx := currentLyricIndex(m.lyric.lines, pos)
+	if idx < 0 {
+		idx = 0
+	}
+	heights := m.lyricHeights()
+	start := m.lyricTopFor(n, idx, heights)
+	end := start + n
+	width := max(1, m.width-2)
+
+	rows := make([]lyricRow, n)
+	for i := range rows {
+		rows[i].index = -1
+	}
+	prefix := 0
+	for i, h := range heights {
+		if prefix+h <= start {
+			prefix += h
+			continue
 		}
-		if !added {
+		if prefix >= end {
 			break
 		}
+		dist := i - idx
+		if dist < 0 {
+			dist = -dist
+		}
+		group := m.lyricRowGroup(m.lyric.lines[i], pos, dist, width)
+		for j, text := range group {
+			rel := prefix + j - start
+			if rel >= 0 && rel < n {
+				rows[rel] = lyricRow{text: text, index: i}
+			}
+		}
+		prefix += h
 	}
-	out := make([]string, 0, n)
-	for i := start; i <= end; i++ {
-		out = append(out, groups[i]...)
+	return rows
+}
+
+// immersiveLyricLines 是 immersiveLyricRows 的纯文本视图。
+func (m Model) immersiveLyricLines(n int, pos time.Duration) []string {
+	rows := m.immersiveLyricRows(n, pos)
+	if len(rows) == 0 {
+		return nil
 	}
-	if len(out) > n {
-		out = out[:n]
-	}
-	for len(out) < n {
-		out = append(out, "")
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[i] = row.text
 	}
 	return out
 }

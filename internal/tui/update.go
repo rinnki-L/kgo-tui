@@ -26,6 +26,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // 旧 tick 链，丢弃
 		}
 		m.ticking = false
+		// 沉浸歌词复用帧 tick 做缓动滚动；暂停/空闲时该函数直接对齐目标。
+		m.advanceLyricScroll()
 		if cmd := m.pollTrackEnd(); cmd != nil {
 			return m, tea.Batch(cmd, m.ensureTick())
 		}
@@ -755,6 +757,12 @@ func (m Model) handleImmersiveKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "l":
 		return m, m.cycleLyricMode()
+	case "j", "ctrl+down":
+		m.adjustLyricScroll(1)
+		return m, nil
+	case "k", "ctrl+up":
+		m.adjustLyricScroll(-1)
+		return m, nil
 	case "r":
 		return m, tea.Batch(m.reloadLyricCmd(), m.reloadCoverCmd())
 	case "p":
@@ -1118,6 +1126,17 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 				}
 			case hitPlayPause:
 				return m, m.togglePlay()
+			case hitLyricLine:
+				if msg.index < 0 || msg.index >= len(m.lyric.lines) {
+					break
+				}
+				cur := currentLyricIndex(m.lyric.lines, playerState(m.playback).Position)
+				if msg.index == cur {
+					m.status = "已在此行 · 无需跳转"
+					break
+				}
+				m.seekTo(m.lyric.lines[msg.index].Start)
+				m.status = "已跳到歌词：" + truncateText(m.lyric.lines[msg.index].Text, 18)
 			case hitRightPane:
 				if m.isDoubleClick(msg.x, msg.y, msg.now) {
 					return m, m.togglePlay()

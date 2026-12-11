@@ -443,8 +443,13 @@ type Model struct {
 	lyric    lyricState
 	lyrics   map[string][]kugou.LyricLine
 	lyricGen uint64
-	cover    coverState
-	coverGen uint64
+	// 沉浸歌词滚动：lyricScroll 是当前渲染窗口的起始行（随 tick 缓动到
+	// lyricScrollTarget），lyricScrollOffset 是 j/k 手动微调的行数。
+	lyricScroll       int
+	lyricScrollInit   bool
+	lyricScrollOffset int
+	cover             coverState
+	coverGen          uint64
 
 	avatar    avatarState
 	avatarGen uint64

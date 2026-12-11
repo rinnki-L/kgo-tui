@@ -49,6 +49,9 @@ func (m *Model) startLyric(song kugou.Song) tea.Cmd {
 	if m.lyric.key == key && m.lyric.loading {
 		return nil
 	}
+	if m.lyric.key != key {
+		m.resetLyricScroll()
+	}
 	if lines, ok := m.lyrics[key]; ok {
 		m.lyric = lyricState{key: key, lines: lines, mode: m.lyric.mode}
 		return nil
@@ -195,20 +198,7 @@ func (m Model) currentLyricLine(pos time.Duration) (kugou.LyricLine, int, bool) 
 	return m.lyric.lines[idx], idx, true
 }
 
-// immersiveLyricLines 生成以当前行居中的歌词窗口。
-func (m Model) immersiveLyricLines(n int, pos time.Duration) []string {
-	if n < 1 {
-		return nil
-	}
-	if placeholder := m.lyricLoadingLines(0, n); placeholder != nil {
-		return placeholder
-	}
-	idx := currentLyricIndex(m.lyric.lines, pos)
-	if idx < 0 {
-		idx = 0
-	}
-	return m.lyricWindow(n, idx, pos)
-}
+// immersiveLyricLines 生成以当前行居中的歌词窗口（实现见 lyric_mode.go）。
 
 // ---- 封面 ----
 
@@ -290,6 +280,7 @@ func (m *Model) onCoverMsg(msg coverResultMsg) {
 func (m *Model) clearMediaForSwitch() {
 	m.lyricGen++
 	m.lyric = lyricState{mode: m.lyric.mode}
+	m.resetLyricScroll()
 	m.coverGen++
 	m.cover = coverState{}
 }
@@ -441,6 +432,11 @@ type immersiveScene struct {
 	barX, barY, barW               int
 	hasBar                         bool
 	playX, playY, playW            int
+
+	// 歌词区域几何与逐行来源索引，供鼠标点击行 seek。
+	lyricY       int
+	lyricH       int
+	lyricRowLine []int
 }
 
 func (m Model) immersiveScene() immersiveScene {
@@ -487,14 +483,12 @@ func (m Model) immersiveScene() immersiveScene {
 	sc.lines = append(sc.lines, m.coverPlaceholder(coverW, coverH)...)
 	sc.lines = append(sc.lines, "")
 
-	lyricH := 7
-	switch {
-	case h < 22:
-		lyricH = 3
-	case h < 30:
-		lyricH = 5
+	lyricH := immersiveLyricHeight(h)
+	lyricRows := m.immersiveLyricRows(lyricH, pos)
+	lyricIdx := len(sc.lines)
+	for _, row := range lyricRows {
+		sc.lines = append(sc.lines, row.text)
 	}
-	sc.lines = append(sc.lines, m.immersiveLyricLines(lyricH, pos)...)
 	sc.lines = append(sc.lines, "")
 
 	values := spectrumValues(m.playback)
@@ -533,6 +527,13 @@ func (m Model) immersiveScene() immersiveScene {
 	sc.coverY = top
 	// 封面占位从第 4 行开始（标题、歌手、空行）。
 	sc.coverY += 3
+
+	sc.lyricY = top + lyricIdx
+	sc.lyricH = lyricH
+	sc.lyricRowLine = make([]int, len(lyricRows))
+	for i, row := range lyricRows {
+		sc.lyricRowLine[i] = row.index
+	}
 
 	plW := lipgloss.Width(progressLine)
 	plX := max(0, (w-plW)/2)

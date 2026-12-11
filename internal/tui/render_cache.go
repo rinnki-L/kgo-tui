@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"image/color"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -73,6 +75,9 @@ type renderKit struct {
 	bold        cachedStyle
 	muted       cachedStyle
 	faint       cachedStyle
+	lyricNear   cachedStyle
+	lyricMid    cachedStyle
+	lyricFar    cachedStyle
 	accent      cachedStyle
 	accentBold  cachedStyle
 	playing     cachedStyle
@@ -94,6 +99,11 @@ func newRenderKit(t theme.Theme, s theme.Styles) *renderKit {
 	k.bold = newCachedStyle(s.Bold)
 	k.muted = newCachedStyle(s.Muted)
 	k.faint = newCachedStyle(s.Faint)
+	// 沉浸歌词按与当前行的距离渐隐：near 用 Muted，far 用 Faint，
+	// 中间一档在两者之间插值，避免只有“亮/暗”两级跳变。
+	k.lyricNear = newCachedStyle(s.Muted)
+	k.lyricMid = newCachedStyle(lipgloss.NewStyle().Foreground(blendColor(t.Muted, t.Faint, 0.55)))
+	k.lyricFar = newCachedStyle(s.Faint)
 	k.accent = newCachedStyle(s.Accent)
 	k.accentBold = newCachedStyle(s.AccentBold)
 	k.playing = newCachedStyle(s.Playing)
@@ -174,6 +184,9 @@ func (k *renderKit) Text(s string) string        { return k.text.Render(s) }
 func (k *renderKit) Bold(s string) string        { return k.bold.Render(s) }
 func (k *renderKit) Muted(s string) string       { return k.muted.Render(s) }
 func (k *renderKit) Faint(s string) string       { return k.faint.Render(s) }
+func (k *renderKit) LyricNear(s string) string   { return k.lyricNear.Render(s) }
+func (k *renderKit) LyricMid(s string) string    { return k.lyricMid.Render(s) }
+func (k *renderKit) LyricFar(s string) string    { return k.lyricFar.Render(s) }
 func (k *renderKit) Accent(s string) string      { return k.accent.Render(s) }
 func (k *renderKit) AccentBold(s string) string  { return k.accentBold.Render(s) }
 func (k *renderKit) Playing(s string) string     { return k.playing.Render(s) }
@@ -182,3 +195,20 @@ func (k *renderKit) Warning(s string) string     { return k.warning.Render(s) }
 func (k *renderKit) Error(s string) string       { return k.errStyle.Render(s) }
 func (k *renderKit) Selection(s string) string   { return k.selection.Render(s) }
 func (k *renderKit) Panel(s string) string       { return k.panelStyle.Render(s) }
+
+// blendColor 在 a、b 之间线性插值，返回可直接给 lipgloss 的十六进制颜色。
+// theme 的颜色可能是任意 color.Color（含 ANSI 降级色），统一通过 RGBA 取值。
+func blendColor(a, b color.Color, t float64) color.Color {
+	if t <= 0 {
+		return a
+	}
+	if t >= 1 {
+		return b
+	}
+	ar, ag, ab, _ := a.RGBA()
+	br, bg, bb, _ := b.RGBA()
+	mix := func(x, y uint32) uint8 {
+		return uint8((float64(x)*(1-t) + float64(y)*t) / 257)
+	}
+	return lipgloss.Color(fmt.Sprintf("#%02X%02X%02X", mix(ar, br), mix(ag, bg), mix(ab, bb)))
+}

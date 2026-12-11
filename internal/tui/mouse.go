@@ -16,6 +16,7 @@ const (
 	hitNavItem
 	hitContentItem
 	hitRightPane
+	hitLyricLine
 	hitPlayPause
 	hitProgress
 	hitVolume
@@ -100,6 +101,14 @@ func (m Model) hitRegions() hitTable {
 		hits = append(hits, hitRegion{
 			kind: hitRightPane, x0: sc.coverX, y0: sc.coverY, w: sc.coverW, h: sc.coverH,
 		})
+		// 歌词逐行命中：窗口位置与渲染共用同一份布局，点击行即 seek 到该行时间戳。
+		for i, line := range sc.lyricRowLine {
+			y := sc.lyricY + i
+			if line < 0 || y < 0 || y >= m.height {
+				continue
+			}
+			hits = append(hits, hitRegion{kind: hitLyricLine, x0: 0, y0: y, w: m.width, h: 1, index: line})
+		}
 		return hits
 	}
 	l := m.layout
