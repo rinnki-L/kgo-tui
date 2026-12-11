@@ -102,12 +102,16 @@ func (m Model) hitRegions() hitTable {
 			kind: hitRightPane, x0: sc.coverX, y0: sc.coverY, w: sc.coverW, h: sc.coverH,
 		})
 		// 歌词逐行命中：窗口位置与渲染共用同一份布局，点击行即 seek 到该行时间戳。
+		lyricX, lyricW := sc.lyricX, sc.lyricW
+		if lyricW <= 0 {
+			lyricX, lyricW = 0, m.width
+		}
 		for i, line := range sc.lyricRowLine {
 			y := sc.lyricY + i
 			if line < 0 || y < 0 || y >= m.height {
 				continue
 			}
-			hits = append(hits, hitRegion{kind: hitLyricLine, x0: 0, y0: y, w: m.width, h: 1, index: line})
+			hits = append(hits, hitRegion{kind: hitLyricLine, x0: lyricX, y0: y, w: lyricW, h: 1, index: line})
 		}
 		return hits
 	}

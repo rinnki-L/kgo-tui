@@ -15,7 +15,11 @@ const (
 	fftInterval  = 34 * time.Millisecond
 	spectrumMin  = 40.0
 	spectrumMax  = 16000.0
-	barFall      = 0.85 // 每帧保留比例：慢回落
+	barFall      = 0.82 // 每帧保留比例：慢回落
+	// spectrumFloorDB 是可见度的对数下限：低于约 -60dB 视为静音。
+	// 直接线性映射会让正常音乐的弱高频（约 0.001–0.05）长期停在最低档，
+	// 看起来像没有频谱；换算到 dB 后再映射到 0..1，弱信号也能看出起伏。
+	spectrumFloorDB = -60.0
 )
 
 // spectrumTap 是解码侧到 FFT 的非阻塞采样环。写满后覆盖最旧样本，
@@ -193,16 +197,20 @@ func (a *analyzer) update(samples []float32) {
 	for b := 0; b < SpectrumBars; b++ {
 		var v float32
 		if hasData {
-			var sum float64
+			// 取频段内最强的那个 bin，而不是把整段能量按 bin 数平均。
+			// 后者在宽频段（高频）会把窄带/稀疏成分摊薄到几乎为零，
+			// 这是旧实现“频谱和没有一样”的主要原因。
+			var peak float64
 			for k := a.lo[b]; k < a.hi[b]; k++ {
-				sum += a.re[k]*a.re[k] + a.im[k]*a.im[k]
+				p := a.re[k]*a.re[k] + a.im[k]*a.im[k]
+				if p > peak {
+					peak = p
+				}
 			}
-			count := float64(a.hi[b] - a.lo[b])
-			mag := math.Sqrt(sum/count) / (fftSize / 2)
-			v = float32(mag * 2) // 正弦满幅约归一化到 1
-			if v > 1 {
-				v = 1
-			}
+			mag := math.Sqrt(peak) / (fftSize / 2)
+			// Hann 窗相干增益为 0.5；乘 2 让满幅正弦归一化到 1。
+			v = float32(mag * 2)
+			v = spectrumLevel(v)
 		}
 		prev := a.decay[b]
 		if v >= prev {
@@ -215,6 +223,23 @@ func (a *analyzer) update(samples []float32) {
 			a.decay[b] = next
 		}
 	}
+}
+
+// spectrumLevel 把线性幅度映射到 0..1 的可见度：以 -60dB 为静音底，
+// 0dB（满幅）为顶。这样正常音乐里弱的频段也能离开最低档。
+func spectrumLevel(v float32) float32 {
+	if v <= 0 {
+		return 0
+	}
+	db := 20 * math.Log10(float64(v))
+	lvl := (db - spectrumFloorDB) / (0 - spectrumFloorDB)
+	if lvl <= 0 {
+		return 0
+	}
+	if lvl >= 1 {
+		return 1
+	}
+	return float32(lvl)
 }
 
 func (a *analyzer) bars() []float32 { return a.decay }

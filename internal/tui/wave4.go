@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
+	"math"
 	"sort"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/rinnki-L/kgo-tui/internal/imagecache"
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
@@ -372,6 +375,11 @@ func spectrumBarCount(width int) int {
 
 var spectrumRamp = []rune("▁▂▃▄▅▆▇█")
 
+// spectrumBlocks 是柱状瀑布的最小绘制单位：0 为空白，1..8 为底部的
+// 1/8..整格方块。多行叠加后，同一根柱可以在 4–8 行里表达连续高度，
+// 不依赖终端字体缩放。
+var spectrumBlocks = [9]rune{' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
+
 // drawSpectrum 把柱值画成两列一柱的单行频谱；无数据时返回空串。
 func drawSpectrum(width int, values []float32) string {
 	if !spectrumHasData(values) {
@@ -383,26 +391,171 @@ func drawSpectrum(width int, values []float32) string {
 	}
 	var b strings.Builder
 	for i := 0; i < n; i++ {
-		src := i
-		if len(values) > n {
-			src = i * len(values) / n
-		}
-		v := float32(0)
-		if src < len(values) {
-			v = values[src]
-		}
-		if v < 0 {
-			v = 0
-		}
-		if v > 1 {
-			v = 1
-		}
+		src := spectrumSourceIndex(i, n, len(values))
+		v := spectrumValue(values, src)
 		idx := int(v * float32(len(spectrumRamp)-1))
 		r := spectrumRamp[idx]
 		b.WriteRune(r)
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// spectrumSourceIndex 把显示柱映射回定长频谱的源索引：源柱多于显示柱时
+// 等距抽样，避免只画最左边的低频。
+func spectrumSourceIndex(bar, bars, srcLen int) int {
+	if srcLen > bars {
+		return bar * srcLen / bars
+	}
+	return bar
+}
+
+func spectrumValue(values []float32, i int) float32 {
+	if i < 0 || i >= len(values) {
+		return 0
+	}
+	v := values[i]
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// spectrumUnitHeight 把 0..1 的柱值映射成 0..rows*8 个 1/8 格高度。
+// 只要 v>0 至少占 1/8 格，避免有声音却完全看不见；无数据严格为 0。
+func spectrumUnitHeight(v float32, rows int) int {
+	if v <= 0 || rows <= 0 {
+		return 0
+	}
+	if v > 1 {
+		v = 1
+	}
+	units := int(math.Ceil(float64(v) * float64(rows*8)))
+	if units < 1 {
+		units = 1
+	}
+	if units > rows*8 {
+		units = rows * 8
+	}
+	return units
+}
+
+// spectrumUnitBars 返回每根显示柱的高度（1/8 格单位）与柱数。
+func spectrumUnitBars(width, rows int, values []float32) ([]int, int) {
+	if !spectrumHasData(values) || rows <= 0 {
+		return nil, 0
+	}
+	n := spectrumBarCount(width)
+	if n <= 0 {
+		return nil, 0
+	}
+	units := make([]int, n)
+	for i := 0; i < n; i++ {
+		units[i] = spectrumUnitHeight(spectrumValue(values, spectrumSourceIndex(i, n, len(values))), rows)
+	}
+	return units, n
+}
+
+// spectrumGrid 生成自上而下的多行柱状网格，每根柱占 2 列。没有数据时返回 nil，
+// 调用方不会画出任何空块。
+func spectrumGrid(width, rows int, values []float32) [][]rune {
+	units, n := spectrumUnitBars(width, rows, values)
+	if n == 0 {
+		return nil
+	}
+	grid := make([][]rune, rows)
+	for r := range grid {
+		grid[r] = make([]rune, n*2)
+		for c := range grid[r] {
+			grid[r][c] = ' '
+		}
+	}
+	for i, u := range units {
+		for level := 0; level < rows; level++ {
+			fill := u - level*8
+			if fill <= 0 {
+				break
+			}
+			if fill > 8 {
+				fill = 8
+			}
+			row := rows - 1 - level
+			grid[row][i*2] = spectrumBlocks[fill]
+			grid[row][i*2+1] = spectrumBlocks[fill]
+		}
+	}
+	return grid
+}
+
+// drawSpectrumRows 把多行柱状网格着色。truecolor 下从左到右由主题主色渐变到
+// 暖粉色；16 色/256 色降级为单一主色，避免相近色在低色深里糊成一团。
+func drawSpectrumRows(width, rows int, values []float32, accent color.Color, gradient bool) []string {
+	grid := spectrumGrid(width, rows, values)
+	if len(grid) == 0 {
+		return nil
+	}
+	n := len(grid[0]) / 2
+	out := make([]string, len(grid))
+	if !gradient || accent == nil {
+		style := lipgloss.NewStyle().Foreground(accent)
+		for i, row := range grid {
+			line := string(row)
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			out[i] = style.Render(line)
+		}
+		return out
+	}
+	palette := spectrumPalette(accent, n)
+	for i, row := range grid {
+		var b strings.Builder
+		for bar := 0; bar < n; bar++ {
+			r := row[bar*2]
+			if r == ' ' {
+				b.WriteString("  ")
+				continue
+			}
+			b.WriteString(sgrRGB(palette[bar]))
+			b.WriteRune(r)
+			b.WriteRune(r)
+		}
+		if b.Len() == 0 {
+			continue
+		}
+		b.WriteString("\x1b[m")
+		out[i] = b.String()
+	}
+	return out
+}
+
+// spectrumPalette 生成主色到暖粉的等距渐变，t 随柱位置增大。
+func spectrumPalette(accent color.Color, n int) []color.Color {
+	if n <= 0 {
+		return nil
+	}
+	warm := lipgloss.Color("#FF6FA8")
+	pal := make([]color.Color, n)
+	for i := 0; i < n; i++ {
+		t := 0.0
+		if n > 1 {
+			t = float64(i) / float64(n-1)
+		}
+		pal[i] = blendColor(accent, warm, t*0.9)
+	}
+	return pal
+}
+
+// sgrRGB 直接生成 truecolor 前景序列；柱子逐根着色时比构造大量样式更轻。
+func sgrRGB(c color.Color) string {
+	if c == nil {
+		return "\x1b[39m"
+	}
+	r, g, b, _ := c.RGBA()
+	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm", uint8(r>>8), uint8(g>>8), uint8(b>>8))
 }
 
 // ---- 沉浸页几何 ----
@@ -434,9 +587,68 @@ type immersiveScene struct {
 	playX, playY, playW            int
 
 	// 歌词区域几何与逐行来源索引，供鼠标点击行 seek。
+	lyricX       int
 	lyricY       int
+	lyricW       int
 	lyricH       int
 	lyricRowLine []int
+
+	// 频谱区域几何；spectrumH 为实际绘制出的行数，无数据时为 0。
+	spectrumX int
+	spectrumY int
+	spectrumW int
+	spectrumH int
+}
+
+// immersiveControls 按终端宽度选择控制提示，窄屏也保留退出与播放键，
+// 避免整行被截断后丢掉最右边的 Esc/q 提示。
+func immersiveControls(width int, icon string) string {
+	if width >= 78 {
+		return "⏮ b    " + icon + " Space    n ⏭    ←/→ 快进 · +/- 音量 · l 歌词 · i/Esc/q 退出"
+	}
+	if width >= 52 {
+		return "⏮ b    " + icon + " Space    n ⏭    +/- 音量 · l 歌词 · i/Esc/q 退出"
+	}
+	return "⏮b " + icon + " Space n⏭ +/- l歌词 i/Esc/q退出"
+}
+
+// immersiveSpectrumRows 按终端高度决定频谱瀑布行数（4–8 行）。
+func immersiveSpectrumRows(h int) int {
+	switch {
+	case h < 18:
+		return 4
+	case h < 24:
+		return 4
+	case h < 32:
+		return 5
+	case h < 40:
+		return 6
+	default:
+		return 7
+	}
+}
+
+// spectrumGradient 只在 truecolor 下启用彩色渐变；16/256 色与未知配置
+// 走单一主色，保证低色深终端也能分清柱子的高低。
+func (m Model) spectrumGradient() bool {
+	return m.colorProfile == colorprofile.TrueColor || m.colorProfile == colorprofile.Unknown
+}
+
+func (m Model) spectrumAccent() color.Color {
+	if m.spectrumGradient() {
+		return m.theme.Accent
+	}
+	p := m.colorProfile
+	if p == colorprofile.Unknown {
+		p = colorprofile.ANSI
+	}
+	if p > colorprofile.ANSI256 {
+		p = colorprofile.ANSI256
+	}
+	if c := p.Convert(m.theme.Accent); c != nil {
+		return c
+	}
+	return m.theme.Accent
 }
 
 func (m Model) immersiveScene() immersiveScene {
@@ -463,40 +675,150 @@ func (m Model) immersiveScene() immersiveScene {
 		artist += " · " + m.queueSource
 	}
 
-	sc.lines = []string{
-		m.ui.AccentBold(fit(title, max(1, w-4))),
-		m.ui.Muted(fit(artist, max(1, w-4))),
-		"",
+	// ---- 左右分栏：左侧封面、右侧标题/歌词/频谱 ----
+	bodyLast := h - 4 // h-3 是底栏上方留白，h-2 进度，h-1 控制提示
+	if bodyLast < 0 {
+		bodyLast = -1
 	}
-
-	coverW := clampInt(w/5, 10, 28)
-	coverH := coverW / 2
-	if coverH > h/3 {
-		coverH = max(3, h/3)
+	bodyH := bodyLast + 1
+	showCover := w >= 50 && h >= 16 && bodyH >= 6
+	coverW, coverH := 0, 0
+	if showCover {
+		coverW = clampInt(w/4, 10, 28)
+		coverH = coverW / 2
+		if coverH < 3 {
+			coverH = 3
+		}
+		if maxH := max(3, bodyH/2); coverH > maxH {
+			coverH = maxH
+		}
 		coverW = coverH * 2
+		if coverW > w/3 {
+			coverW = max(6, w/3)
+			coverH = coverW / 2
+		}
 	}
-	if coverW < 8 {
-		coverW = 8
-		coverH = 4
+	leftW := 0
+	if showCover {
+		leftW = coverW + 2
 	}
-	sc.coverW, sc.coverH = coverW, coverH
-	sc.lines = append(sc.lines, m.coverPlaceholder(coverW, coverH)...)
-	sc.lines = append(sc.lines, "")
+	gap := 0
+	if showCover {
+		gap = 2
+	}
+	rightX := leftW + gap
+	rightW := w - rightX
+	if rightW < 12 {
+		// 太窄时明确降级：隐藏封面，右栏占满整屏，歌词不缩成破行。
+		showCover = false
+		coverW, coverH = 0, 0
+		leftW, gap = 0, 0
+		rightX = 0
+		rightW = w
+	}
+	if rightW <= 0 {
+		return sc
+	}
 
-	lyricH := immersiveLyricHeight(h)
-	lyricRows := m.immersiveLyricRows(lyricH, pos)
-	lyricIdx := len(sc.lines)
-	for _, row := range lyricRows {
-		sc.lines = append(sc.lines, row.text)
+	leftRows := make([]string, max(0, bodyH))
+	rightRows := make([]string, max(0, bodyH))
+	blankRight := strings.Repeat(" ", rightW)
+	blankLeft := strings.Repeat(" ", leftW)
+	for i := 0; i < bodyH; i++ {
+		leftRows[i] = blankLeft
+		rightRows[i] = blankRight
 	}
-	sc.lines = append(sc.lines, "")
+	setRight := func(y int, line string) {
+		if y >= 0 && y < bodyH {
+			rightRows[y] = centerText(line, rightW)
+		}
+	}
+	setRight(0, m.ui.AccentBold(fit(title, rightW)))
+	setRight(1, m.ui.Muted(fit(artist, rightW)))
 
 	values := spectrumValues(m.playback)
-	if bar := drawSpectrum(w-4, values); bar != "" {
-		sc.lines = append(sc.lines, m.ui.Accent(bar))
-		sc.lines = append(sc.lines, "")
+	specRows := immersiveSpectrumRows(h)
+	specTop := bodyLast - specRows + 1
+	if specTop < 3 {
+		specRows = max(0, bodyLast-2)
+		specTop = bodyLast - specRows + 1
+	}
+	if specRows < 0 {
+		specRows = 0
+	}
+	specLines := drawSpectrumRows(rightW, specRows, values, m.spectrumAccent(), m.spectrumGradient())
+	if len(specLines) > 0 {
+		for i, line := range specLines {
+			if line == "" {
+				continue
+			}
+			y := specTop + i
+			if y >= 0 && y < bodyH {
+				rightRows[y] = padRight(line, rightW)
+			}
+		}
+		sc.spectrumY = specTop
+		sc.spectrumH = len(specLines)
+		sc.spectrumX = rightX
+		sc.spectrumW = rightW
 	}
 
+	// 歌词占用频谱上方的区域，并按该区域垂直居中；窗口本身仍以当前行为中心。
+	upperBottom := specTop
+	if len(specLines) == 0 {
+		upperBottom = bodyH
+	}
+	upperH := upperBottom - 3
+	if upperH < 0 {
+		upperH = 0
+	}
+	lyricH := immersiveLyricHeight(h)
+	if lyricH > upperH {
+		lyricH = upperH
+	}
+	lyricY := 3
+	if upperH > lyricH {
+		lyricY += (upperH - lyricH) / 2
+	}
+	lyricRows := m.immersiveLyricRowsWidth(lyricH, pos, max(1, rightW-2))
+	for i, row := range lyricRows {
+		setRight(lyricY+i, row.text)
+	}
+
+	sc.coverX, sc.coverY, sc.coverW, sc.coverH = 0, 0, coverW, coverH
+	if showCover && coverW > 0 && coverH > 0 {
+		coverY := (bodyH - coverH) / 2
+		coverY = clampInt(coverY, 0, max(0, bodyH-coverH))
+		coverX := max(0, (leftW-coverW)/2)
+		sc.coverX, sc.coverY = coverX, coverY
+		for i, line := range m.coverPlaceholder(coverW, coverH) {
+			y := coverY + i
+			if y < 0 || y >= bodyH {
+				continue
+			}
+			leftRows[y] = padRight(strings.Repeat(" ", coverX)+line, leftW)
+		}
+	}
+
+	// ---- 拼行：左栏 + 间隔 + 右栏 ----
+	rows := make([]string, h)
+	blankRow := strings.Repeat(" ", w)
+	for i := range rows {
+		rows[i] = blankRow
+	}
+	for y := 0; y < bodyH; y++ {
+		left := leftRows[y]
+		if leftW <= 0 {
+			left = ""
+		}
+		right := rightRows[y]
+		if rightW <= 0 {
+			right = ""
+		}
+		rows[y] = padRight(left, leftW) + strings.Repeat(" ", gap) + padRight(right, rightW)
+	}
+
+	// ---- 底栏：进度、控制提示保持整屏居中 ----
 	barW := clampInt(w/3, 12, 48)
 	prefix := fmtTime(pos) + " "
 	suffix := " " + fmtTime(st.Duration) + " · 剩余 " + fmtTime(st.Duration-pos)
@@ -504,9 +826,9 @@ func (m Model) immersiveScene() immersiveScene {
 	progressLine := prefix + bar + suffix
 	sc.hasBar = true
 	sc.barW = barW
-	progressIdx := len(sc.lines)
-	sc.lines = append(sc.lines, progressLine)
-
+	if h >= 2 {
+		rows[h-2] = centerText(progressLine, w)
+	}
 	icon := "⏹"
 	switch st.Status {
 	case player.StatusPlaying:
@@ -514,37 +836,35 @@ func (m Model) immersiveScene() immersiveScene {
 	case player.StatusPaused:
 		icon = "▶"
 	}
-	playPrefix := "⏮ b    "
-	controls := playPrefix + icon + " Space    n ⏭    ←/→ 快进 · +/- 音量 · l 歌词 · i/Esc/q 退出"
-	controlsIdx := len(sc.lines)
-	sc.lines = append(sc.lines, m.ui.Muted(controls))
-
-	top := (h - len(sc.lines)) / 2
-	if top < 0 {
-		top = 0
+	controls := immersiveControls(w, icon)
+	if h >= 1 {
+		rows[h-1] = centerText(m.ui.Muted(controls), w)
 	}
-	sc.coverX = max(0, (w-coverW)/2)
-	sc.coverY = top
-	// 封面占位从第 4 行开始（标题、歌手、空行）。
-	sc.coverY += 3
 
-	sc.lyricY = top + lyricIdx
-	sc.lyricH = lyricH
+	sc.lines = rows
+	sc.lyricX, sc.lyricW, sc.lyricY, sc.lyricH = rightX, rightW, lyricY, lyricH
 	sc.lyricRowLine = make([]int, len(lyricRows))
 	for i, row := range lyricRows {
 		sc.lyricRowLine[i] = row.index
 	}
 
-	plW := lipgloss.Width(progressLine)
-	plX := max(0, (w-plW)/2)
-	sc.barX = plX + lipgloss.Width(prefix)
-	sc.barY = top + progressIdx
-
-	ctlW := lipgloss.Width(controls)
-	ctlX := max(0, (w-ctlW)/2)
-	sc.playX = ctlX + lipgloss.Width(playPrefix)
-	sc.playY = top + controlsIdx
-	sc.playW = lipgloss.Width(icon)
+	if h >= 2 {
+		plW := lipgloss.Width(progressLine)
+		plX := max(0, (w-plW)/2)
+		sc.barX = plX + lipgloss.Width(prefix)
+		sc.barY = h - 2
+	}
+	if h >= 1 {
+		ctlW := lipgloss.Width(controls)
+		ctlX := max(0, (w-ctlW)/2)
+		iconIdx := strings.Index(controls, icon)
+		if iconIdx < 0 {
+			iconIdx = 0
+		}
+		sc.playX = ctlX + lipgloss.Width(controls[:iconIdx])
+		sc.playY = h - 1
+		sc.playW = lipgloss.Width(icon)
+	}
 	return sc
 }
 
@@ -553,8 +873,7 @@ func (m Model) renderImmersiveScene() string {
 	if len(sc.lines) == 0 {
 		return ""
 	}
-	body := placeLines(sc.lines, m.width, m.height, true)
-	return fitScreen(body, m.width, m.height)
+	return fitScreen(strings.Join(sc.lines, "\n"), m.width, m.height)
 }
 
 // viewImages 只引用已缓存图片，不在 View 里下载或解码。

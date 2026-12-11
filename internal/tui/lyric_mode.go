@@ -309,11 +309,17 @@ func immersiveLyricHeight(h int) int {
 }
 
 // immersiveLyricRows 生成以当前行居中的歌词窗口，并保留每一行来源索引，
-// 供渲染与鼠标命中测试共用同一份布局。
+// 供渲染与鼠标命中测试共用同一份布局。宽度按整屏扣边计算，供旧调用点与测试；
+// 沉浸页左右分栏时用 immersiveLyricRowsWidth 传入右栏宽度。
 func (m Model) immersiveLyricRows(n int, pos time.Duration) []lyricRow {
+	return m.immersiveLyricRowsWidth(n, pos, m.width-2)
+}
+
+func (m Model) immersiveLyricRowsWidth(n int, pos time.Duration, width int) []lyricRow {
 	if n < 1 {
 		return nil
 	}
+	width = max(1, width)
 	if placeholder := m.lyricLoadingLines(0, n); placeholder != nil {
 		rows := make([]lyricRow, 0, n)
 		for _, text := range placeholder {
@@ -328,7 +334,6 @@ func (m Model) immersiveLyricRows(n int, pos time.Duration) []lyricRow {
 	heights := m.lyricHeights()
 	start := m.lyricTopFor(n, idx, heights)
 	end := start + n
-	width := max(1, m.width-2)
 
 	rows := make([]lyricRow, n)
 	for i := range rows {

@@ -5,6 +5,48 @@ import (
 	"testing"
 )
 
+// TestSpectrumLevelDBCompression 锁定对数可见度映射：正常音乐的弱信号
+// （约 0.01）不再停在最低档，而静音仍严格为 0。
+func TestSpectrumLevelDBCompression(t *testing.T) {
+	cases := []struct {
+		in   float32
+		want float32
+	}{
+		{0, 0},
+		{0.001, 0},
+		{0.01, 0.333},
+		{0.1, 0.667},
+		{1, 1},
+	}
+	for _, tc := range cases {
+		got := spectrumLevel(tc.in)
+		if math.Abs(float64(got-tc.want)) > 0.01 {
+			t.Fatalf("spectrumLevel(%v) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestAnalyzerWeakToneStaysVisible 保证 1% 幅度的正弦也能明显抬柱，
+// 不会因为频段平均或线性映射而“像没有频谱”。
+func TestAnalyzerWeakToneStaysVisible(t *testing.T) {
+	const rate = 48000
+	a := newAnalyzer(rate)
+	samples := make([]float32, fftSize)
+	for i := range samples {
+		samples[i] = float32(0.01 * math.Sin(2*math.Pi*880*float64(i)/rate))
+	}
+	a.update(samples)
+	var max float32
+	for _, v := range a.bars() {
+		if v > max {
+			max = v
+		}
+	}
+	if max < 0.25 {
+		t.Fatalf("1%% 幅度正弦的最大柱 = %v，期望 >= 0.25", max)
+	}
+}
+
 func TestAnalyzerBarsRangeAndDecay(t *testing.T) {
 	const rate = 48000
 	a := newAnalyzer(rate)

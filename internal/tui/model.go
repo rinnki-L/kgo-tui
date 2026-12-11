@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/rinnki-L/kgo-tui/internal/config"
 	"github.com/rinnki-L/kgo-tui/internal/imagecache"
@@ -466,6 +467,9 @@ type Model struct {
 
 	theme  theme.Theme
 	styles theme.Styles
+	// colorProfile 由 Bubble Tea 在启动时探测后投递；Unknown 视为 truecolor
+	// 以便测试与尚未收到消息的首帧仍使用渐变，收到低色深消息后降级单色。
+	colorProfile colorprofile.Profile
 	// ui 是样式与边框的逐帧渲染缓存；随主题重建，Model 副本共享同一指针。
 	ui *renderKit
 

@@ -19,6 +19,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.recomputeLayout()
 		m.clampNav()
 		m.clampContent(m.contentInnerHeight())
+		if m.immersive {
+			return m, m.refreshCover(m.nowSong)
+		}
+		return m, nil
+
+	case tea.ColorProfileMsg:
+		// 低色深终端把频谱降级成单一主色；truecolor 保留主色→暖粉渐变。
+		m.colorProfile = msg.Profile
 		return m, nil
 
 	case tickMsg:
@@ -1139,7 +1147,11 @@ func (m Model) handleMouse(msg mouseActionMsg) (tea.Model, tea.Cmd) {
 				m.status = "已跳到歌词：" + truncateText(m.lyric.lines[msg.index].Text, 18)
 			case hitRightPane:
 				if m.isDoubleClick(msg.x, msg.y, msg.now) {
-					return m, m.togglePlay()
+					// 新布局封面在左栏；双击封面退出沉浸页，不改变播放状态，
+					// 避免误触把正在播放的歌曲暂停。
+					m.immersive = false
+					m.status = "已退出沉浸播放页"
+					return m, tea.Batch(m.ensureTick(), m.refreshCover(m.nowSong))
 				}
 			}
 		}

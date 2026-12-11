@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"image"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,11 +12,48 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/rinnki-L/kgo-tui/internal/kugou"
 	"github.com/rinnki-L/kgo-tui/internal/kugou/fake"
 	"github.com/rinnki-L/kgo-tui/internal/player"
 )
+
+// spectrumPlayback 在假播放器上注入定长频谱，测试不依赖声卡或网络。
+type spectrumPlayback struct {
+	*player.Fake
+	values []float32
+}
+
+func (p *spectrumPlayback) Spectrum() []float32 {
+	out := make([]float32, len(p.values))
+	copy(out, p.values)
+	return out
+}
+
+func demoSpectrum() []float32 {
+	values := make([]float32, player.SpectrumBars)
+	for i := range values {
+		v := 0.18 + 0.78*math.Abs(math.Sin(float64(i)*0.37))
+		if i%7 == 0 {
+			v *= 0.35
+		}
+		values[i] = float32(v)
+	}
+	return values
+}
+
+func newSpectrumSized(t *testing.T, w, h int, values []float32) Model {
+	t.Helper()
+	pb := &spectrumPlayback{Fake: player.NewFake(), values: values}
+	m := New(pb)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+	out, ok := next.(Model)
+	if !ok {
+		t.Fatalf("Update 返回非 Model %T", next)
+	}
+	return out
+}
 
 // runCmds 执行命令并递归处理 Update 返回的后续命令；跳过 tick，
 // 避免测试里启动永不停止的帧链。
@@ -348,7 +386,7 @@ func TestQueueAndImmersiveSnapshots(t *testing.T) {
 	small = queuePage(t, small)
 	queueSnapshot(t, "queue-60x24", small)
 
-	imm := newSized(t, 120, 40)
+	imm := newSpectrumSized(t, 120, 40, demoSpectrum())
 	imm.nowSong = kugou.Song{
 		Hash: "demo", Title: "沉浸示例曲目", Artists: []string{"示例歌手"},
 		Album: "示例专辑", Duration: 3*time.Minute + 45*time.Second,
@@ -367,13 +405,40 @@ func TestQueueAndImmersiveSnapshots(t *testing.T) {
 	imu := imm
 	queueSnapshot(t, "immersive-120x40", imu)
 
-	imm2 := newSized(t, 60, 24)
+	imm2 := newSpectrumSized(t, 60, 24, demoSpectrum())
 	imm2.nowSong = imm.nowSong
 	imm2.immersive = true
 	imm2.lyric = imm.lyric
 	_ = imm2.playback.Seek(4 * time.Second)
 	_ = imm2.playback.Pause()
 	queueSnapshot(t, "immersive-60x24", imm2)
+}
+
+func TestImmersiveNarrowDegradedSnapshot(t *testing.T) {
+	m := newSpectrumSized(t, 40, 15, demoSpectrum())
+	m.nowSong = kugou.Song{
+		Hash: "demo", Title: "窄屏示例", Artists: []string{"示例歌手"},
+		Duration: 3 * time.Minute,
+	}
+	m.immersive = true
+	m.lyric = lyricState{
+		key: "demo",
+		lines: []kugou.LyricLine{
+			{Start: 0, End: 3 * time.Second, Text: "窄屏前面"},
+			{Start: 3 * time.Second, End: 7 * time.Second, Text: "窄屏当前行"},
+			{Start: 7 * time.Second, End: 10 * time.Second, Text: "窄屏后面"},
+		},
+	}
+	_ = m.playback.Seek(4 * time.Second)
+	_ = m.playback.Pause()
+	sc := m.immersiveScene()
+	if sc.coverW != 0 || sc.coverH != 0 {
+		t.Fatalf("40 列应隐藏封面：%dx%d", sc.coverW, sc.coverH)
+	}
+	if sc.lyricW < 30 {
+		t.Fatalf("降级后歌词宽度 = %d，右栏应占满", sc.lyricW)
+	}
+	queueSnapshot(t, "immersive-degraded-40x15", m)
 }
 
 func queueSnapshot(t *testing.T, name string, m Model) {
@@ -442,14 +507,179 @@ func TestQueueJumpSourceReturnsToDaily(t *testing.T) {
 func TestImmersiveHitRegionsCoverProgressAndPlay(t *testing.T) {
 	m := newSized(t, 120, 40)
 	m.immersive = true
+	m.lyric = lyricState{key: "k", lines: []kugou.LyricLine{
+		{Start: 0, Text: "第一行"},
+		{Start: 3 * time.Second, Text: "第二行"},
+	}}
 	var kinds = map[hitKind]bool{}
 	for _, r := range m.hitRegions() {
 		kinds[r.kind] = true
 	}
-	for _, want := range []hitKind{hitProgress, hitPlayPause, hitRightPane} {
+	for _, want := range []hitKind{hitProgress, hitPlayPause, hitRightPane, hitLyricLine} {
 		if !kinds[want] {
 			t.Fatalf("沉浸页缺少命中区 %v：%+v", want, m.hitRegions())
 		}
+	}
+}
+
+func TestSpectrumUnitHeightMapsAmplitudeToRows(t *testing.T) {
+	for _, tc := range []struct {
+		v    float32
+		rows int
+		want int
+	}{
+		{0, 4, 0},
+		{0.01, 4, 1},
+		{0.25, 4, 8},
+		{0.5, 4, 16},
+		{1, 4, 32},
+		{0.5, 6, 24},
+	} {
+		if got := spectrumUnitHeight(tc.v, tc.rows); got != tc.want {
+			t.Fatalf("spectrumUnitHeight(%v,%d) = %d, want %d", tc.v, tc.rows, got, tc.want)
+		}
+	}
+	units, n := spectrumUnitBars(8, 4, []float32{0, 0.25, 0.5, 1})
+	if n != 4 {
+		t.Fatalf("柱数 = %d, want 4", n)
+	}
+	want := []int{0, 8, 16, 32}
+	for i := range want {
+		if units[i] != want[i] {
+			t.Fatalf("units[%d] = %d, want %d", i, units[i], want[i])
+		}
+	}
+	grid := spectrumGrid(8, 4, []float32{0, 0.25, 0.5, 1})
+	if len(grid) != 4 || len(grid[0]) != 8 {
+		t.Fatalf("网格尺寸 = %dx%d, want 4x8", len(grid), len(grid[0]))
+	}
+	if grid[3][0] != ' ' || grid[3][1] != ' ' {
+		t.Fatalf("零值柱不应画块：%q", string(grid[3]))
+	}
+	if grid[3][7] != '█' {
+		t.Fatalf("满幅柱底行应为整块：%q", string(grid[3]))
+	}
+	if !strings.Contains(string(grid[2]), "█") || !strings.Contains(string(grid[1]), "█") {
+		t.Fatalf("满幅柱应贯穿多行：\n%s\n%s", string(grid[1]), string(grid[2]))
+	}
+}
+
+func TestSpectrumRowsNoDataDrawsNothing(t *testing.T) {
+	if rows := drawSpectrumRows(40, 5, make([]float32, player.SpectrumBars), nil, true); rows != nil {
+		t.Fatalf("无数据不应生成频谱行：%v", rows)
+	}
+	if grid := spectrumGrid(40, 5, nil); grid != nil {
+		t.Fatalf("无数据不应生成网格：%v", grid)
+	}
+}
+
+func TestImmersiveSpectrumGradientAndLowColorDegrade(t *testing.T) {
+	const w, h = 120, 40
+	m := newSpectrumSized(t, w, h, demoSpectrum())
+	m.nowSong = kugou.Song{Title: "频谱示例", Artists: []string{"示例歌手"}, Duration: 3 * time.Minute}
+	m.immersive = true
+
+	sc := m.immersiveScene()
+	if sc.spectrumH == 0 || sc.spectrumW <= 0 {
+		t.Fatalf("有数据时应绘制频谱：%+v", sc)
+	}
+	gradientRows := strings.Join(sc.lines[sc.spectrumY:sc.spectrumY+sc.spectrumH], "\n")
+	if !strings.Contains(gradientRows, "\x1b[38;2;") {
+		t.Fatalf("truecolor 频谱应带 RGB SGR：%q", gradientRows)
+	}
+	colors := map[string]bool{}
+	for _, seq := range strings.Split(gradientRows, "\x1b[") {
+		if strings.HasPrefix(seq, "38;2;") {
+			if end := strings.IndexByte(seq, 'm'); end > 0 {
+				colors[seq[:end]] = true
+			}
+		}
+	}
+	if len(colors) < 3 {
+		t.Fatalf("频谱渐变应包含多种颜色，实际 %d 种", len(colors))
+	}
+
+	m.colorProfile = colorprofile.ANSI
+	sc = m.immersiveScene()
+	if sc.spectrumH == 0 {
+		t.Fatal("16 色降级后仍应绘制频谱")
+	}
+	monoRows := strings.Join(sc.lines[sc.spectrumY:sc.spectrumY+sc.spectrumH], "\n")
+	if strings.Contains(monoRows, "38;2;") {
+		t.Fatalf("16 色不应使用 truecolor 渐变：%q", monoRows)
+	}
+	if !strings.Contains(monoRows, "\x1b[94m") {
+		t.Fatalf("16 色应使用单一主色：%q", monoRows)
+	}
+}
+
+func TestImmersiveNarrowLyricClickSeeksInRightPane(t *testing.T) {
+	m := lyricLineTestModel(t, 60, 24, 9)
+	idx := 4
+	_ = m.playback.Seek(lyricTestPos(m.lyric.lines, idx))
+	_ = m.playback.Pause()
+	sc := m.immersiveScene()
+	if sc.lyricX < 12 || sc.lyricW > 60 {
+		t.Fatalf("60 列右栏几何异常：x=%d w=%d", sc.lyricX, sc.lyricW)
+	}
+	r, ok := lyricHitRegions(m)[3]
+	if !ok {
+		t.Fatal("缺少歌词行命中区")
+	}
+	if r.x0 != sc.lyricX || r.w != sc.lyricW {
+		t.Fatalf("歌词命中区未跟随新布局：%+v, scene=%+v", r, sc)
+	}
+	next := clickHit(m, r)
+	if got, want := next.playback.State().Position, m.lyric.lines[3].Start; got != want {
+		t.Fatalf("窄屏点击歌词行后位置 = %v, want %v", got, want)
+	}
+}
+
+func TestImmersiveProgressHitAfterRelayout(t *testing.T) {
+	m := lyricLineTestModel(t, 120, 40, 9)
+	_ = m.playback.Pause()
+	var region hitRegion
+	found := false
+	for _, r := range m.hitRegions() {
+		if r.kind == hitProgress {
+			region, found = r, true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("沉浸页缺少进度条命中区")
+	}
+	if region.y0 != 38 {
+		t.Fatalf("进度条应在倒数第二行，y=%d", region.y0)
+	}
+	m = click(t, m, region.x0+(region.w-1)*3/4, region.y0, tea.MouseLeft)
+	want := time.Duration(float64(playerState(m.playback).Duration) * 3 / 4)
+	if got := playerState(m.playback).Position; got < want-2*time.Second || got > want+2*time.Second {
+		t.Fatalf("点击进度条后位置 = %v, want ≈%v", got, want)
+	}
+}
+
+func TestImmersiveCoverDoubleClickExitsWithoutPlaybackChange(t *testing.T) {
+	m := lyricLineTestModel(t, 120, 40, 9)
+	_ = m.playback.Pause()
+	before := m.playback.State()
+	sc := m.immersiveScene()
+	if sc.coverW <= 0 || sc.coverH <= 0 {
+		t.Fatal("120x40 应显示封面")
+	}
+	x := sc.coverX + sc.coverW/2
+	y := sc.coverY + sc.coverH/2
+	m = click(t, m, x, y, tea.MouseLeft)
+	m = click(t, m, x, y, tea.MouseLeft)
+	if m.immersive {
+		t.Fatal("双击新布局封面应退出沉浸页")
+	}
+	after := m.playback.State()
+	if after.Position != before.Position || after.Status != before.Status {
+		t.Fatalf("双击封面不应改变播放状态：before=%+v after=%+v", before, after)
+	}
+	if !strings.Contains(m.status, "已退出沉浸") {
+		t.Fatalf("退出状态 = %q", m.status)
 	}
 }
 
