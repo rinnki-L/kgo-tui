@@ -118,7 +118,7 @@
 | 私人 FM | 已接线 | 调频起播、频道切换、喜欢/不喜欢、换一批、自然播完续推、来源页返回 |
 | 探索发现 | 已接线 | 综合卡片/歌单广场/榜单三栏目与歌单、榜单、歌手、专辑二级页 |
 | 播放历史 | 已接线 | 按账号持久化最近 30 首起播记录；回放/收藏/插入下一首/清空 |
-| 沉浸播放页 | 已接线 | 左栏正方形大封面垂直居中（约 1/4 宽）+ 右栏上半歌词下半瀑布频谱；逐行/逐字歌词（当前行居中并 `▸` 标记、相邻行三档渐隐、切行缓动、单击歌词行 seek、`j`/`k` 微调视图）、频谱 1/8 格精度多行瀑布（按高度 4–7 行，truecolor 主题 `Accent`→暖粉 `#FF6FA8`、低色深降级单一主色）、进度、音量、切歌、封面双击退出；窄屏（<50 列或 <16 行）隐藏封面右栏占满；`i` 进出 |
+| 沉浸播放页 | 已接线 | 左栏正方形大封面垂直居中（约 1/4 宽）+ 右栏上半歌词下半瀑布频谱；逐行/逐字歌词（当前行居中并 `▸` 标记、相邻行三档渐隐、切行缓动、单击歌词行 seek、`j`/`k` 微调视图）、频谱 1/8 格精度多行瀑布（按高度取 4–14 行，`(h-3)/3`、保底 4/封顶 14 且不超 `h-9`；truecolor 主题 `Accent`→暖粉 `#FF6FA8`、低色深降级单一主色，暂停冻结最后一帧、切歌/停止清空）、进度、音量、切歌、封面双击退出；窄屏（<50 列或 <16 行）隐藏封面右栏占满；`i` 进出 |
 | 均衡器 | 已接线 | 10 段 ±12 dB，即时应用并持久化；播放器不支持时提示 |
 | 封面缓存 | 已接入 TUI | 右栏、沉浸页与账号资料卡经 `tea.View.Images` 显示；歌单详情封面仍为占位 |
 | 歌词展示 | 已接入 TUI | 原文/翻译/罗马音/组合四模式（缺内容退原文并提示），右栏只显示匹配行；沉浸页当前行垂直居中、`Accent` 加粗 + `▸` 标记，相邻行按距离三档渐隐，切行复用 60ms tick 缓动，单击歌词行 seek（点当前行不重 seek），副行保持，模式持久化 |
@@ -195,7 +195,7 @@
 ### 5.9 搜索弹窗与沉浸播放页
 - 搜索弹窗：任意页面可唤起，输入与提交期间原页面保持可见；取消后焦点回到原处。
 - 沉浸播放页：显示当前曲目大封面、逐字/逐行歌词、进度与剩余时间；支持暂停、切歌、快进快退、调音量、切歌词模式、退出。无歌词显示「暂无歌词」而非空白。
-- **实现状态**：搜索弹窗已接线（输入、提交、取消、`Tab` 焦点、结果回填）；沉浸页已接入真实曲目与歌手、专辑/来源、封面、逐行歌词（KRC 逐字高亮）、频谱、进度与剩余时间；布局改为左栏正方形大封面垂直居中（约 1/4 宽、字符格高=宽/2）、右栏上半歌词下半瀑布频谱，窄屏（<50 列或 <16 行）隐藏封面由右栏占满；频谱用 1/8 格精度多行柱状瀑布（按高度 4–7 行、每柱 2 列），truecolor 逐柱从主题 `Accent` 渐变到暖粉 `#FF6FA8`、16/256 色降级单一主色，动态主色（封面取色）仍未接入、渐变起点为主题 `Accent`。支持 `Space` 暂停、`n`/`b` 切歌、`←/→` 快进快退、`+/-` 音量、`l` 循环四种歌词模式（原文/翻译/罗马音/组合）、`p` 图片协议、`r` 重取歌词/封面，`i`/`Esc`/`q`/`Backspace` 退出、双击封面退出（不改变播放状态）；沉浸歌词当前行按右栏上半窗口中心对齐（首尾行也居中），`Accent` 加粗并加 `▸` 标记，相邻行按距离三档渐隐，切行复用 60ms tick 做 1–3 行缓动、暂停/空闲直接对齐；单击歌词行 seek 到该行时间戳（点当前行只提示、不重 seek），`j`/`k`/`Ctrl+↓`/`Ctrl+↑` 微调视图偏移（视图下移/上移 1 行），四种歌词模式与副行保持不变。无歌词显示「暂无歌词 · r 重试」，不会留空白。
+- **实现状态**：搜索弹窗已接线（输入、提交、取消、`Tab` 焦点、结果回填）；沉浸页已接入真实曲目与歌手、专辑/来源、封面、逐行歌词（KRC 逐字高亮）、频谱、进度与剩余时间；布局改为左栏正方形大封面垂直居中（约 1/4 宽、字符格高=宽/2）、右栏上半歌词下半瀑布频谱，窄屏（<50 列或 <16 行）隐藏封面由右栏占满；频谱用 1/8 格精度多行柱状瀑布（按高度取 4–14 行、每柱 2 列：`(h-3)/3`、保底 4 行、封顶 14 行，且不超过 `h-9`，为标题 2 行 + 歌词 ≥3 行 + 底栏 2 行留出余量；实测 120×40=12 行、60×24=7 行、40×15=4 行），truecolor 逐柱从主题 `Accent` 渐变到暖粉 `#FF6FA8`、16/256 色降级单一主色，动态主色（封面取色）仍未接入、渐变起点为主题 `Accent`。播放中采集最后一帧非空频谱，暂停时冻结该帧（真实数据、不衰减成空），恢复后继续刷新；切歌、停止、加载新曲或切到无曲目时清空冻结帧，不会串到下一首。支持 `Space` 暂停、`n`/`b` 切歌、`←/→` 快进快退、`+/-` 音量、`l` 循环四种歌词模式（原文/翻译/罗马音/组合）、`p` 图片协议、`r` 重取歌词/封面，`i`/`Esc`/`q`/`Backspace` 退出、双击封面退出（不改变播放状态）；沉浸歌词当前行按右栏上半窗口中心对齐（首尾行也居中），`Accent` 加粗并加 `▸` 标记，相邻行按距离三档渐隐，切行复用 60ms tick 做 1–3 行缓动、暂停/空闲直接对齐；单击歌词行 seek 到该行时间戳（点当前行只提示、不重 seek），`j`/`k`/`Ctrl+↓`/`Ctrl+↑` 微调视图偏移（视图下移/上移 1 行），四种歌词模式与副行保持不变。无歌词显示「暂无歌词 · r 重试」，不会留空白。
 
 ## 6. 播放行为
 
@@ -267,7 +267,7 @@ v1 原本不验收 `2` 私人 FM 与 `3` 探索发现；这两页现已在 phase
 
 ## 9. 验收标准
 
-以下 `[x]` 表示当前 HEAD 有对应测试或明确实现；依赖真实账号、真实声卡或真实终端协议、无法在本机自动化证明的项保持 `[ ]` 并注明。依据提交：v1 见 `27b7e8b`（频谱）、`70673f0`/`d628fd7`（验收修复）、`b8ff3e5`（封面/启动提示）、`d3c48a8`（签名盐）、`bf77fb9`（扫码 URL 补 appid，真机扫码登录通过）、`e06be3a`（二维码 PNG/链接/高度保护）；phase 2 见 `2ea01dd`（FM）、`18a1710`（探索）、`3f65b9e`（搜索增强）、`97829db` 等（历史持久化）、`c2594b6`（多账号/短信）、`d2b4fb4`（EQ/DesktopPort）、`b4a80ca`（通知）；音效见 `bff8ae6`（MP3 裁剪）、`a420414`（gapless）、`61b983d` / `5ecb21f`（crossfeed）、`98dc39b`（五套配色预设与明暗组合）、`323fdbe`（沉浸歌词居中/渐隐/缓动/点击跳转）、`59bbab5`（沉浸页左封面右歌词大频谱与频谱可见度修正）。完整门禁见 `reports/v1-quality-gate.md`。
+以下 `[x]` 表示当前 HEAD 有对应测试或明确实现；依赖真实账号、真实声卡或真实终端协议、无法在本机自动化证明的项保持 `[ ]` 并注明。依据提交：v1 见 `27b7e8b`（频谱）、`70673f0`/`d628fd7`（验收修复）、`b8ff3e5`（封面/启动提示）、`d3c48a8`（签名盐）、`bf77fb9`（扫码 URL 补 appid，真机扫码登录通过）、`e06be3a`（二维码 PNG/链接/高度保护）；phase 2 见 `2ea01dd`（FM）、`18a1710`（探索）、`3f65b9e`（搜索增强）、`97829db` 等（历史持久化）、`c2594b6`（多账号/短信）、`d2b4fb4`（EQ/DesktopPort）、`b4a80ca`（通知）；音效见 `bff8ae6`（MP3 裁剪）、`a420414`（gapless）、`61b983d` / `5ecb21f`（crossfeed）、`98dc39b`（五套配色预设与明暗组合）、`323fdbe`（沉浸歌词居中/渐隐/缓动/点击跳转）、`59bbab5`（沉浸页左封面右歌词大频谱与频谱可见度修正）、`b52f3d1`（暂停冻结最后一帧、频谱高度自适应 4–14 行）。完整门禁见 `reports/v1-quality-gate.md`。
 
 登录与账号：
 
@@ -293,7 +293,8 @@ v1 原本不验收 `2` 私人 FM 与 `3` 探索发现；这两页现已在 phase
 - [x] 地址失效最多自动重取一次；播放失败绝不自动跳下一首。（`TestQueueURLRefreshOnce`、`TestTrackEndFailureDoesNotSkipAgain`、`TestQueuePlayFailureDoesNotSkipFurther`；真实 401/403**需真机**）
 - [x] 逐字歌词随进度高亮；无歌词显示「暂无歌词」；原文/翻译/罗马音/组合四模式切换与持久化生效，（`TestLyricModeFourModesRender`、`TestLyricModeMissingContentFallsBackToOriginal`、`TestLyricModeSwitchImmediateAndPersisted`、`TestSettingsLyricsModeCyclesFour`）
 - [x] 沉浸歌词当前行居中加粗 + `▸`、相邻行三档渐隐，切行缓动且暂停不抖动；单击歌词行 seek、点当前行不重 seek，`j`/`k` 微调视图只滚动不 seek，四种模式保留标记与副行。（`TestImmersiveLyricCentersCurrentLine`、`TestImmersiveLyricFadesByDistance`、`TestImmersiveLyricScrollSmoothAndArrives`、`TestImmersiveLyricPausedFramesDoNotJitter`、`TestImmersiveLyricClickSeeksLine`、`TestImmersiveLyricClickCurrentLineDoesNotSeek`、`TestImmersiveLyricNudgeKeysOnlyScroll`、`TestImmersiveLyricModesKeepMarkerAndSubLines`）
-- [x] 沉浸页左栏正方形大封面垂直居中、右栏上歌词下瀑布频谱，窄屏（<50 列或 <16 行）隐藏封面右栏占满；频谱 1/8 格精度多行瀑布（按高度 4–7 行）、truecolor 主题 `Accent`→暖粉渐变且低色深降级单一主色；频段取最强 bin + Hann 增益修正 + -60dB 对数映射、回落系数 0.82，弱信号可见。（`TestImmersiveNarrowDegradedSnapshot`、`TestImmersiveSpectrumGradientAndLowColorDegrade`、`TestImmersiveCoverDoubleClickExitsWithoutPlaybackChange`、`TestImmersiveHitRegionsCoverProgressAndPlay`、`TestSpectrumLevelDBCompression`、`TestAnalyzerWeakToneStaysVisible`、`TestAnalyzerFastAttackSlowRelease`）
+- [x] 沉浸页左栏正方形大封面垂直居中、右栏上歌词下瀑布频谱，窄屏（<50 列或 <16 行）隐藏封面右栏占满；频谱 1/8 格精度多行瀑布（按高度取 4–14 行，`(h-3)/3`、保底 4/封顶 14、不超 `h-9`；实测 120×40=12、60×24=7、40×15=4 行）、truecolor 主题 `Accent`→暖粉渐变且低色深降级单一主色；频段取最强 bin + Hann 增益修正 + -60dB 对数映射、回落系数 0.82，弱信号可见。（`TestImmersiveNarrowDegradedSnapshot`、`TestImmersiveSpectrumGradientAndLowColorDegrade`、`TestImmersiveCoverDoubleClickExitsWithoutPlaybackChange`、`TestImmersiveHitRegionsCoverProgressAndPlay`、`TestSpectrumLevelDBCompression`、`TestAnalyzerWeakToneStaysVisible`、`TestAnalyzerFastAttackSlowRelease`、`TestImmersiveSpectrumRowsScaleWithHeight`）
+- [x] 沉浸频谱暂停冻结在暂停前最后一帧（真实数据、不衰减成空），恢复后继续刷新；切歌、停止、加载新曲清空冻结帧避免串曲，无曲目时为空。（`TestImmersiveSpectrumFreezesOnPause`、`TestImmersiveSpectrumClearsOnTrackSwitch`、`TestImmersiveSpectrumEmptyWithoutTrack`）
 
 队列与歌单：
 
