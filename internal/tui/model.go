@@ -452,6 +452,11 @@ type Model struct {
 	cover             coverState
 	coverGen          uint64
 
+	// 频谱暂停冻结：记录播放中最后一帧非空数据及所属曲目；暂停时沿用，
+	// 切歌/停止/加载新曲时清空，避免衰减成空或串到下一首。
+	spectrumFrame    []float32
+	spectrumFrameKey string
+
 	avatar    avatarState
 	avatarGen uint64
 

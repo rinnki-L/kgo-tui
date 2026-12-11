@@ -286,6 +286,7 @@ func (m *Model) clearMediaForSwitch() {
 	m.resetLyricScroll()
 	m.coverGen++
 	m.cover = coverState{}
+	m.clearSpectrumFrame()
 }
 
 // coverPlaceholder 生成与目标格同尺寸的占位框；图片加载后只保留空白。
@@ -353,6 +354,49 @@ func spectrumHasData(values []float32) bool {
 		}
 	}
 	return false
+}
+
+// captureSpectrumFrame 在播放中保存最后一帧非空频谱，供暂停后冻结显示。
+// 只在有曲目且确实有能量时更新；空闲/无曲目保持原样或为空。
+func (m *Model) captureSpectrumFrame() {
+	if m.playback == nil || m.nowPlaying == "" {
+		return
+	}
+	// 只在真正播放中采集；暂停/加载/空闲时不得覆盖已经冻结的最后一帧。
+	if st := m.playback.State(); st.Status != player.StatusPlaying {
+		return
+	}
+	values := spectrumValues(m.playback)
+	if !spectrumHasData(values) {
+		return
+	}
+	m.spectrumFrame = values
+	m.spectrumFrameKey = m.nowPlaying
+}
+
+// clearSpectrumFrame 在切歌、停止或加载新曲时丢弃冻结帧，避免串曲。
+func (m *Model) clearSpectrumFrame() {
+	m.spectrumFrame = nil
+	m.spectrumFrameKey = ""
+}
+
+// displaySpectrumValues 返回当前应绘制的频谱：暂停时只认暂停前最后一帧，
+// 没有冻结帧（空闲、停止、刚加载新曲）一律为空；播放中实时值优先，
+// 恢复瞬间实时值尚未产生时先沿用冻结帧避免闪烁。切歌后 key 不匹配即丢弃。
+func (m Model) displaySpectrumValues() []float32 {
+	live := spectrumValues(m.playback)
+	hasFrame := m.nowPlaying != "" && m.spectrumFrameKey == m.nowPlaying && len(m.spectrumFrame) > 0
+	st := playerState(m.playback)
+	if st.Status == player.StatusPaused {
+		if hasFrame {
+			return m.spectrumFrame
+		}
+		return nil
+	}
+	if hasFrame && !spectrumHasData(live) {
+		return m.spectrumFrame
+	}
+	return live
 }
 
 // spectrumBarCount 是按可用宽度取舍后的柱数，固定上限 64，宽度允许时至少 16。
@@ -612,20 +656,25 @@ func immersiveControls(width int, icon string) string {
 	return "⏮b " + icon + " Space n⏭ +/- l歌词 i/Esc/q退出"
 }
 
-// immersiveSpectrumRows 按终端高度决定频谱瀑布行数（4–8 行）。
+// immersiveSpectrumRows 按终端高度决定频谱瀑布行数：约占可用高度的三分之一，
+// 保底 4 行、封顶 14 行；空间不够时由沉浸页再压缩，优先保证歌词与底栏。
 func immersiveSpectrumRows(h int) int {
-	switch {
-	case h < 18:
-		return 4
-	case h < 24:
-		return 4
-	case h < 32:
-		return 5
-	case h < 40:
-		return 6
-	default:
-		return 7
+	if h <= 0 {
+		return 0
 	}
+	rows := (h - 3) / 3
+	if rows < 4 {
+		rows = 4
+	}
+	if rows > 14 {
+		rows = 14
+	}
+	// 标题 2 行 + 歌词至少 3 行 + 底部进度/控制 2 行之外的余量才给频谱；
+	// 能保住 4 行时按余量压缩，保不住则维持保底值，由布局裁剪。
+	if maxRows := h - 9; rows > maxRows && maxRows >= 4 {
+		rows = maxRows
+	}
+	return rows
 }
 
 // spectrumGradient 只在 truecolor 下启用彩色渐变；16/256 色与未知配置
@@ -736,11 +785,12 @@ func (m Model) immersiveScene() immersiveScene {
 	setRight(0, m.ui.AccentBold(fit(title, rightW)))
 	setRight(1, m.ui.Muted(fit(artist, rightW)))
 
-	values := spectrumValues(m.playback)
+	values := m.displaySpectrumValues()
 	specRows := immersiveSpectrumRows(h)
 	specTop := bodyLast - specRows + 1
-	if specTop < 3 {
-		specRows = max(0, bodyLast-2)
+	// 至少保留标题 2 行与从第 3 行开始的歌词 3 行；空间不足时压缩频谱而不是挤掉歌词。
+	if minSpecTop := 3 + 3; specTop < minSpecTop {
+		specRows = max(0, bodyLast-minSpecTop+1)
 		specTop = bodyLast - specRows + 1
 	}
 	if specRows < 0 {

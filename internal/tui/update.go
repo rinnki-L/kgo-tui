@@ -36,6 +36,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ticking = false
 		// 沉浸歌词复用帧 tick 做缓动滚动；暂停/空闲时该函数直接对齐目标。
 		m.advanceLyricScroll()
+		// 播放中保留最后一帧非空频谱，暂停后冻结显示。
+		m.captureSpectrumFrame()
 		if cmd := m.pollTrackEnd(); cmd != nil {
 			return m, tea.Batch(cmd, m.ensureTick())
 		}
@@ -1291,6 +1293,7 @@ func (m *Model) togglePlay() tea.Cmd {
 	}
 	st := m.playback.State()
 	if st.Status == player.StatusPlaying {
+		m.captureSpectrumFrame()
 		_ = m.playback.Pause()
 		m.status = "已暂停 · Space 继续"
 		m.publishDesktop()

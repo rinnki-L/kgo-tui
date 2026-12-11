@@ -136,6 +136,7 @@ func (m *Model) onDesktopAction(msg DesktopActionMsg) tea.Cmd {
 			return m.ensureTick()
 		}
 	case DesktopPause:
+		m.captureSpectrumFrame()
 		_ = m.playback.Pause()
 		m.status = "桌面：已暂停"
 		m.publishDesktop()
@@ -144,6 +145,7 @@ func (m *Model) onDesktopAction(msg DesktopActionMsg) tea.Cmd {
 		return m.togglePlay()
 	case DesktopStop:
 		// 播放层没有 Stop：按文档语义用「暂停 + 回曲首」近似。
+		m.clearSpectrumFrame()
 		_ = m.playback.Pause()
 		_ = m.playback.Seek(0)
 		m.markDesktopSeek(0)

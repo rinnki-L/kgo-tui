@@ -400,7 +400,10 @@ func TestQueueAndImmersiveSnapshots(t *testing.T) {
 			{Start: 7 * time.Second, End: 10 * time.Second, Text: "后面一行"},
 		},
 	}
+	_ = imm.playback.Play()
 	_ = imm.playback.Seek(4 * time.Second)
+	imm.nowPlaying = "demo"
+	imm.captureSpectrumFrame()
 	_ = imm.playback.Pause()
 	imu := imm
 	queueSnapshot(t, "immersive-120x40", imu)
@@ -409,7 +412,10 @@ func TestQueueAndImmersiveSnapshots(t *testing.T) {
 	imm2.nowSong = imm.nowSong
 	imm2.immersive = true
 	imm2.lyric = imm.lyric
+	_ = imm2.playback.Play()
 	_ = imm2.playback.Seek(4 * time.Second)
+	imm2.nowPlaying = "demo"
+	imm2.captureSpectrumFrame()
 	_ = imm2.playback.Pause()
 	queueSnapshot(t, "immersive-60x24", imm2)
 }
@@ -429,7 +435,10 @@ func TestImmersiveNarrowDegradedSnapshot(t *testing.T) {
 			{Start: 7 * time.Second, End: 10 * time.Second, Text: "窄屏后面"},
 		},
 	}
+	_ = m.playback.Play()
 	_ = m.playback.Seek(4 * time.Second)
+	m.nowPlaying = "demo"
+	m.captureSpectrumFrame()
 	_ = m.playback.Pause()
 	sc := m.immersiveScene()
 	if sc.coverW != 0 || sc.coverH != 0 {
@@ -561,6 +570,166 @@ func TestSpectrumUnitHeightMapsAmplitudeToRows(t *testing.T) {
 	}
 	if !strings.Contains(string(grid[2]), "█") || !strings.Contains(string(grid[1]), "█") {
 		t.Fatalf("满幅柱应贯穿多行：\n%s\n%s", string(grid[1]), string(grid[2]))
+	}
+}
+
+// spectrumTick 只处理一帧 tick，不启动后续帧链，测试可反复驱动频谱采集。
+func spectrumTick(t *testing.T, m Model) Model {
+	t.Helper()
+	next, cmd := m.Update(tickMsg{seq: m.tickSeq})
+	out, ok := next.(Model)
+	if !ok {
+		t.Fatalf("tick Update 返回非 Model：%T", next)
+	}
+	_ = cmd // 丢弃新 tick 链，避免测试里启动永不停止的定时器
+	return out
+}
+
+func spectrumFrameLines(m Model) string {
+	sc := m.immersiveScene()
+	if sc.spectrumH <= 0 {
+		return ""
+	}
+	return strings.Join(sc.lines[sc.spectrumY:sc.spectrumY+sc.spectrumH], "\n")
+}
+
+func altSpectrum() []float32 {
+	values := make([]float32, player.SpectrumBars)
+	for i := range values {
+		values[i] = float32(0.16 + 0.7*math.Abs(math.Cos(float64(i)*0.51)))
+	}
+	return values
+}
+
+func TestImmersiveSpectrumFreezesOnPause(t *testing.T) {
+	m := newSpectrumSized(t, 120, 40, demoSpectrum())
+	m.nowSong = kugou.Song{Hash: "demo", Title: "暂停频谱", Duration: 3 * time.Minute}
+	m.nowPlaying = "demo"
+	m.immersive = true
+	pb := m.playback.(*spectrumPlayback)
+	if err := pb.Play(); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+
+	m = spectrumTick(t, m)
+	if len(m.spectrumFrame) == 0 {
+		t.Fatal("播放中应采集到非空频谱帧")
+	}
+	frozen := spectrumFrameLines(m)
+	if frozen == "" {
+		t.Fatal("播放中应绘制频谱")
+	}
+
+	// 暂停后模拟播放器衰减到全零；连续多帧必须沿用暂停前最后一帧。
+	if err := pb.Pause(); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	pb.values = make([]float32, player.SpectrumBars)
+	for i := 0; i < 5; i++ {
+		// 交替模拟全零与残留衰减帧：暂停后都不得覆盖冻结的最后一帧。
+		if i%2 == 1 {
+			decay := demoSpectrum()
+			for j := range decay {
+				decay[j] *= 0.05
+			}
+			pb.values = decay
+		} else {
+			pb.values = make([]float32, player.SpectrumBars)
+		}
+		m = spectrumTick(t, m)
+		if got := spectrumFrameLines(m); got != frozen {
+			t.Fatalf("暂停第 %d 帧频谱应冻结\n--- got ---\n%q\n--- want ---\n%q", i+1, got, frozen)
+		}
+		if !spectrumHasData(m.displaySpectrumValues()) {
+			t.Fatalf("暂停第 %d 帧频谱不应清空", i+1)
+		}
+	}
+
+	// 恢复播放后应接受新数据，而不是继续显示旧帧。
+	pb.values = altSpectrum()
+	if err := pb.Play(); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+	m = spectrumTick(t, m)
+	resumed := spectrumFrameLines(m)
+	if resumed == "" {
+		t.Fatal("恢复播放后应继续绘制频谱")
+	}
+	if resumed == frozen {
+		t.Fatal("恢复播放后频谱应随新数据变化")
+	}
+}
+
+func TestImmersiveSpectrumClearsOnTrackSwitch(t *testing.T) {
+	m := newSpectrumSized(t, 120, 40, demoSpectrum())
+	m.nowSong = kugou.Song{Hash: "old", Title: "旧曲", Duration: 3 * time.Minute}
+	m.nowPlaying = "old"
+	m.immersive = true
+	pb := m.playback.(*spectrumPlayback)
+	_ = pb.Play()
+	m = spectrumTick(t, m)
+	if spectrumFrameLines(m) == "" {
+		t.Fatal("前置：旧曲应有频谱")
+	}
+
+	pb.values = make([]float32, player.SpectrumBars)
+	_ = pb.Pause()
+	m.clearMediaForSwitch()
+	m.nowSong = kugou.Song{Hash: "new", Title: "新曲", Duration: 3 * time.Minute}
+	m.nowPlaying = "new"
+	m = spectrumTick(t, m)
+	if got := spectrumFrameLines(m); got != "" {
+		t.Fatalf("切歌后不应沿用旧曲频谱：\n%s", got)
+	}
+	if len(m.spectrumFrame) != 0 || m.spectrumFrameKey != "" {
+		t.Fatalf("切歌后冻结帧应清空：len=%d key=%q", len(m.spectrumFrame), m.spectrumFrameKey)
+	}
+}
+
+func TestImmersiveSpectrumEmptyWithoutTrack(t *testing.T) {
+	m := newSpectrumSized(t, 120, 40, make([]float32, player.SpectrumBars))
+	m.immersive = true
+	m.nowPlaying = ""
+	if got := spectrumFrameLines(m); got != "" {
+		t.Fatalf("无曲目时频谱应为空：\n%s", got)
+	}
+}
+
+func TestImmersiveSpectrumRowsScaleWithHeight(t *testing.T) {
+	for _, tc := range []struct {
+		h, want int
+	}{
+		{15, 4}, {24, 7}, {40, 12}, {60, 14}, {80, 14}, {12, 4},
+	} {
+		if got := immersiveSpectrumRows(tc.h); got != tc.want {
+			t.Fatalf("immersiveSpectrumRows(%d) = %d, want %d", tc.h, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		w, h, floors int // floors：期望频谱至少达到的行数
+	}{
+		{120, 40, 10},
+		{60, 24, 7},
+		{40, 15, 4},
+	} {
+		m := newSpectrumSized(t, tc.w, tc.h, demoSpectrum())
+		m.nowSong = kugou.Song{Hash: "demo", Title: "高度示例", Duration: 3 * time.Minute}
+		m.nowPlaying = "demo"
+		m.immersive = true
+		sc := m.immersiveScene()
+		if sc.spectrumH < tc.floors {
+			t.Fatalf("%dx%d 频谱行数 = %d, want >= %d", tc.w, tc.h, sc.spectrumH, tc.floors)
+		}
+		if sc.lyricH < 3 {
+			t.Fatalf("%dx%d 歌词窗口 = %d 行, want >= 3", tc.w, tc.h, sc.lyricH)
+		}
+		if sc.barY != tc.h-2 || sc.playY != tc.h-1 {
+			t.Fatalf("%dx%d 底部进度/控制被挤掉：barY=%d playY=%d", tc.w, tc.h, sc.barY, sc.playY)
+		}
+		if !strings.Contains(sc.lines[tc.h-2], "剩余") || !strings.Contains(sc.lines[tc.h-1], "退出") {
+			t.Fatalf("%dx%d 底部进度/控制不可见\n%s\n%s", tc.w, tc.h, sc.lines[tc.h-2], sc.lines[tc.h-1])
+		}
 	}
 }
 
