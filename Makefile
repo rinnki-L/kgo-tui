@@ -1,13 +1,18 @@
 GOPROXY ?= https://goproxy.cn,direct
 export GOPROXY
 
-.PHONY: run build test vet fmt check bench pprof
+.PHONY: run build install test vet fmt check bench pprof clean
 
 run:
 	go run ./cmd/kgo-tui
 
 build:
 	go build ./...
+
+# 安装后命令名为 kgo，放到 ~/.local/bin（需确保该目录在 PATH 中）。
+install:
+	mkdir -p $(HOME)/.local/bin
+	go build -trimpath -o $(HOME)/.local/bin/kgo ./cmd/kgo-tui
 
 test:
 	go test ./... -count=1
@@ -29,3 +34,6 @@ pprof:
 	@mkdir -p /tmp/kgo-tui-pprof
 	go test ./internal/tui -run '^$$' -bench BenchmarkModelView -benchmem -memprofile /tmp/kgo-tui-pprof/mem.out
 	go tool pprof -top -nodecount=20 /tmp/kgo-tui-pprof/mem.out
+
+clean:
+	rm -f $(HOME)/.local/bin/kgo

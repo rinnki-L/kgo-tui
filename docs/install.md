@@ -18,8 +18,8 @@ export GOPROXY=https://goproxy.cn,direct   # 国内网络建议；可换其他�
 # 仅编译全部包（与 CI 一致，不产出可执行文件）
 make build
 
-# 产出发布二进制
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o kgo-tui ./cmd/kgo-tui
+# 产出发布二进制（安装后的命令名是 kgo）
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o kgo ./cmd/kgo-tui
 
 # 验证
 go test ./... -count=1
@@ -33,13 +33,40 @@ gofmt -l .
 
 ```text
 kgo-tui-<version>-linux-amd64.tar.gz
-  kgo-tui
+  kgo
   LICENSE
   README.md
   docs/install.md
 ```
 
 同时提供 SHA-256 校验和；不要附带音频、歌词、字体或任何来自酷狗的内容。
+
+### 安装后启动（`kgo`）
+
+无论用哪种安装方式，安装后在终端直接输入 `kgo` 即可启动：
+
+```bash
+kgo
+```
+
+前提是把安装目录加入 `PATH`：
+
+- `make install` 会把二进制装到 `~/.local/bin/kgo`；若提示 `kgo: command not found`，把 `~/.local/bin` 加入 `PATH`（加入 shell 配置文件后重新登录）。
+- 发行版包（见第 3 节）会把 `kgo` 装到 `/usr/bin/kgo`，通常已经在 `PATH` 中。
+
+其中 `make install` 等价于 `mkdir -p ~/.local/bin && go build -trimpath -o ~/.local/bin/kgo ./cmd/kgo-tui`。
+
+如果用 `go install` 安装，请注意它生成的可执行名**仍是 `kgo-tui`**（取自 `cmd/kgo-tui` 目录名），不是 `kgo`：
+
+```bash
+go install github.com/rinnki-L/kgo-tui/cmd/kgo-tui@latest
+# 产物在 ~/go/bin/kgo-tui；需要重命名为 kgo 并放入 PATH 中的目录，例如：
+mkdir -p ~/.local/bin
+mv ~/go/bin/kgo-tui ~/.local/bin/kgo
+# 之后即可直接输入 kgo 启动
+```
+
+也可以直接改用 `make install`，一步得到 `~/.local/bin/kgo`。
 
 ## 3. Arch Linux / AUR 建议
 
@@ -48,8 +75,8 @@ kgo-tui-<version>-linux-amd64.tar.gz
 - 包名：模板选 `kgo-tui`（发布 tarball 版），而非 `kgo-tui-git`（VCS 版）。原因：仓库尚无 Release/tag，模板的 `pkgver` 与 tarball URL 均为占位、`sha256sums=('SKIP')`，发布前必须改成真实 sha256；这套流程只适用于发布 tarball。若改做 `-git` 包，可把 `source` 换成 `git+https://github.com/rinnki-L/kgo-tui.git` 并长期保留 SKIP（VCS 源惯例）。
 - 依赖：`depends=('alsa-lib')`；`optdepends=('pipewire-pulse: PipeWire 下的 PulseAudio 兼容' 'libpulse: PulseAudio 后端')`。
 - 构建依赖：`makedepends=('go')`；若上游要求特定 Go 小版本，用 `go` 的版本约束或文档说明，而不是在 PKGBUILD 里下载私有工具链。
-- 构建：在 `build()` 中设置 `export GOPROXY=${GOPROXY:-https://goproxy.cn,direct}`、`export CGO_ENABLED=0`，执行 `go build -trimpath -ldflags "-s -w -X main.buildVersion=${pkgver}" -o kgo-tui ./cmd/kgo-tui`。`buildVersion` 是 `cmd/kgo-tui/desktop.go` 里的变量，可用 `-X` 注入（用于 MPRIS 身份串）；TUI 界面显示的 `tui.Version` 是常量，不会被覆盖，发布前需在源码中同步（见第 1 节）。
-- 安装：`install -Dm755 kgo-tui "$pkgdir/usr/bin/kgo-tui"`；`install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"`；README 与 docs 可按需安装到 `/usr/share/doc/$pkgname/`。
+- 构建：在 `build()` 中设置 `export GOPROXY=${GOPROXY:-https://goproxy.cn,direct}`、`export CGO_ENABLED=0`，执行 `go build -trimpath -ldflags "-s -w -X main.buildVersion=${pkgver}" -o kgo ./cmd/kgo-tui`。`buildVersion` 是 `cmd/kgo-tui/desktop.go` 里的变量，可用 `-X` 注入（用于 MPRIS 身份串）；TUI 界面显示的 `tui.Version` 是常量，不会被覆盖，发布前需在源码中同步（见第 1 节）。
+- 安装：`install -Dm755 kgo "$pkgdir/usr/bin/kgo"`；`install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"`；README 与 docs 可按需安装到 `/usr/share/doc/$pkgname/`。包名仍为 `kgo-tui` 时，用 `provides=('kgo')` 声明安装后的命令名。
 - 不要安装 `session.json`、`device.json`、`volume.json`、日志或缓存；这些由程序首次启动时在用户 XDG 目录下创建，目录 0700，会话/设备文件 0600。
 
 AUR 提交前必须自行完成：许可证核对（仓库根 `LICENSE` 为 MIT）、包构建与 `namcap`、在干净 chroot 中启动一次无音频设备回退路径、确认不打包任何酷狗内容。

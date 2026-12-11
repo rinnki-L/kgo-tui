@@ -17,6 +17,8 @@ pkgname=kgo-tui
 pkgver=0.1.0
 pkgrel=1
 pkgdesc="跑在终端里的酷狗音乐概念版在线播放器（非官方客户端）"
+# 安装后的可执行命令名是 kgo（包名仍为 kgo-tui），用 provides 声明该命令。
+provides=('kgo')
 arch=('x86_64' 'aarch64')
 url="https://github.com/rinnki-L/kgo-tui"
 license=('MIT')
@@ -47,7 +49,7 @@ build() {
   # -trimpath 去掉本地路径；-X main.buildVersion 注入版本号（见 cmd/kgo-tui/desktop.go，
   # 该变量用于 MPRIS 身份串）。注意 TUI 界面显示的 tui.Version 是常量，不会被 -X 覆盖，
   # 二者默认值一致；如需界面也显示真实版本，发布前在源码中同步常量（见 docs/install.md）。
-  go build -trimpath -ldflags "-s -w -X main.buildVersion=${pkgver}" -o "${pkgname}" ./cmd/kgo-tui
+  go build -trimpath -ldflags "-s -w -X main.buildVersion=${pkgver}" -o kgo ./cmd/kgo-tui
 }
 
 check() {
@@ -59,8 +61,8 @@ check() {
 package() {
   cd "${srcdir}/${pkgname}-${pkgver}"
 
-  # 主程序安装到 /usr/bin。
-  install -Dm755 "${pkgname}" "${pkgdir}/usr/bin/${pkgname}"
+  # 主程序安装到 /usr/bin/kgo（命令名与包名 kgo-tui 不同）。
+  install -Dm755 kgo "${pkgdir}/usr/bin/kgo"
 
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"

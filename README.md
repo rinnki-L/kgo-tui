@@ -117,16 +117,30 @@ kgo-tui 使用 Go 与 Bubble Tea v2 编写，单进程、单二进制，面向 L
 export GOPROXY=https://goproxy.cn,direct
 git clone https://github.com/rinnki-L/kgo-tui.git
 cd kgo-tui
-go build -o kgo-tui ./cmd/kgo-tui
+go build -o kgo ./cmd/kgo-tui
 ```
 
-构建产物为单个可执行文件、无外部进程依赖；以 `CGO_ENABLED=0` 构建，但动态链接 glibc，并在运行期通过 `purego` 动态加载系统音频库（ALSA/Pulse），直接运行：
+构建产物为单个可执行文件、无外部进程依赖；以 `CGO_ENABLED=0` 构建，但动态链接 glibc，并在运行期通过 `purego` 动态加载系统音频库（ALSA/Pulse）。二进制名为 `kgo`，直接运行：
 
 ```bash
-./kgo-tui
+./kgo
 ```
 
-也可以 `go run ./cmd/kgo-tui` 直接启动，或 `make build` / `make test` / `make check`。打包与 AUR 建议见 [docs/install.md](./docs/install.md)。
+### 启动
+
+安装后（例如 `make install` 把二进制装到 `~/.local/bin/kgo`，请确保该目录在 `PATH` 中），直接在终端输入：
+
+```bash
+kgo
+```
+
+开发时无需安装，用 `go run` 启动：
+
+```bash
+go run ./cmd/kgo-tui
+```
+
+二进制名统一为 `kgo`（`go run` 是开发方式，不产出安装命令）。也可用 `make build` / `make test` / `make check`；打包与 AUR 建议见 [docs/install.md](./docs/install.md)。
 
 ## 首次使用
 
