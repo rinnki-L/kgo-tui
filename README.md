@@ -103,7 +103,26 @@ kgo-tui 用 Go + Bubble Tea v2 编写，单进程、单二进制，面向 Linux 
 
 ### 安装方式
 
-需要 Go 1.27.4（以 `go.mod` 为准）。国内网络建议先设镜像：`export GOPROXY=https://goproxy.cn,direct`。
+**推荐：一行命令安装**（自动选择 Linux 架构、下载最新 release、校验 sha256，装到 `~/.local/bin/kgo`）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/rinnki-L/kgo-tui/master/scripts/install.sh | sh
+```
+
+国内网络可经镜像下载；或先下载脚本阅读再执行：
+
+```bash
+# 镜像示例
+curl -fsSL https://raw.githubusercontent.com/rinnki-L/kgo-tui/master/scripts/install.sh | KGO_GITHUB_BASE=https://gh-proxy.com/https://github.com sh
+
+# 先看再跑
+curl -fsSL -o /tmp/kgo-install.sh https://raw.githubusercontent.com/rinnki-L/kgo-tui/master/scripts/install.sh
+less /tmp/kgo-install.sh && sh /tmp/kgo-install.sh
+```
+
+支持 `KGO_VERSION=v0.1.0` 指定版本、`KGO_INSTALL_DIR` 指定安装目录、`KGO_DRY_RUN=1` 只打印动作。卸载即删除二进制：`rm ~/.local/bin/kgo`。详见 [docs/install.md](./docs/install.md)。
+
+**从源码安装**需要 Go 1.27.4（以 `go.mod` 为准）。国内网络建议先设镜像：`export GOPROXY=https://goproxy.cn,direct`。
 
 ```bash
 # 方式一：从源码安装，命令名 kgo（装到 ~/.local/bin/kgo）

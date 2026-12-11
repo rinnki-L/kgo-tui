@@ -1,6 +1,44 @@
 # 安装、打包与发布建议
 
-本文只给打包者与发布者建议，不包含已发布的 AUR 包或二进制。当前仓库没有提供预编译产物。
+本文给普通用户一条命令的安装方式，也给打包者与发布者建议。仓库提供 Linux 发布二进制（`.github/workflows/release.yml` 在 tag 推送时产出 `kgo-linux-amd64` / `kgo-linux-arm64` 与 `sha256sums.txt`）；AUR 包仍是模板，尚未提交。
+
+## 0. 一行命令安装（推荐）
+
+已有 `v*` release 后，用安装脚本自动选择架构、下载二进制、校验 sha256 并装到 `~/.local/bin/kgo`：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/rinnki-L/kgo-tui/master/scripts/install.sh | sh
+```
+
+国内网络可先经镜像下载（镜像地址通过 `KGO_GITHUB_BASE` 覆盖）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/rinnki-L/kgo-tui/master/scripts/install.sh | KGO_GITHUB_BASE=https://gh-proxy.com/https://github.com sh
+```
+
+更稳妥的做法是先下载脚本阅读，再执行：
+
+```bash
+curl -fsSL -o /tmp/kgo-install.sh https://raw.githubusercontent.com/rinnki-L/kgo-tui/master/scripts/install.sh
+less /tmp/kgo-install.sh
+sh /tmp/kgo-install.sh
+```
+
+脚本行为与可用环境变量：
+
+- 仅支持 Linux；`uname -m` 为 `x86_64`/`amd64` 时下载 `kgo-linux-amd64`，为 `aarch64`/`arm64` 时下载 `kgo-linux-arm64`，其他架构直接报错。
+- 默认查询 GitHub 最新 release，可用 `KGO_VERSION=v0.1.0` 指定版本。
+- `KGO_GITHUB_BASE` 覆盖下载基础地址（默认 `https://github.com`，镜像示例 `https://gh-proxy.com/https://github.com`）；`KGO_API_BASE` 覆盖查询最新版本的 API 地址（默认 `https://api.github.com`）。
+- 同时下载 `sha256sums.txt` 并校验；不匹配则报错、删除临时文件并以非 0 退出。
+- 安装目录默认 `$HOME/.local/bin`，可用 `KGO_INSTALL_DIR` 覆盖；目录不在 `PATH` 时会打印 `export PATH` 提示。
+- `KGO_DRY_RUN=1` 只打印将执行的动作，不下载、不写入，便于核对。
+- 脚本优先使用 `curl`，缺失时用 `wget`；两者都没有会给出可读错误。
+
+卸载就是删除该二进制：
+
+```bash
+rm ~/.local/bin/kgo
+```
 
 ## 1. 构建事实
 
@@ -8,7 +46,7 @@
 - **不需要 CGO**，也不需要 C 工具链；`oto` 通过 `purego` 在运行期动态加载系统音频库。
 - 单进程、单二进制；Node 只在开发期用于协议对拍，发布物不包含 Node。
 - 运行期外部依赖：ALSA（`libasound`）；PulseAudio 环境需要 `libpulse`，纯 PipeWire 环境需要 `pipewire-pulse` 兼容层。
-- 版本号常量在 `internal/tui/model.go`（`Version = "0.1.0-dev"`），不是可由 `-ldflags -X` 覆盖的变量；正式打包若要填版本，需要发布前在源码中更新该常量（本项目发布准备阶段未改动内部代码）。
+- 版本号变量在 `internal/tui/model.go`（`var Version = "0.1.0-dev"`），可由 `-ldflags -X github.com/rinnki-L/kgo-tui/internal/tui.Version=<version>` 覆盖；发布 workflow 与 PKGBUILD 都会注入真实版本，未注入时回退默认值。
 
 ## 2. 构建命令
 
@@ -18,8 +56,10 @@ export GOPROXY=https://goproxy.cn,direct   # 国内网络建议；可换其他�
 # 仅编译全部包（与 CI 一致，不产出可执行文件）
 make build
 
-# 产出发布二进制（安装后的命令名是 kgo）
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o kgo ./cmd/kgo-tui
+# 产出发布二进制（安装后的命令名是 kgo），版本号按需注入
+CGO_ENABLED=0 go build -trimpath \
+  -ldflags "-s -w -X main.buildVersion=0.1.0 -X github.com/rinnki-L/kgo-tui/internal/tui.Version=0.1.0" \
+  -o kgo ./cmd/kgo-tui
 
 # 验证
 go test ./... -count=1
@@ -29,17 +69,15 @@ gofmt -l .
 
 `make build` 等价于 `go build ./...`，只保证编译通过；要得到可分发文件，请显式使用 `-o`。`GOFLAGS` 无需特殊设置；交叉编译 Linux 其他架构时保持 `CGO_ENABLED=0` 即可。
 
-建议的二进制打包产物（命名自定，示例）：
+发布 workflow 产出的资产命名（安装脚本按此下载）：
 
 ```text
-kgo-tui-<version>-linux-amd64.tar.gz
-  kgo
-  LICENSE
-  README.md
-  docs/install.md
+kgo-linux-amd64
+kgo-linux-arm64
+sha256sums.txt
 ```
 
-同时提供 SHA-256 校验和；不要附带音频、歌词、字体或任何来自酷狗的内容。
+`sha256sums.txt` 由 `sha256sum kgo-linux-*` 生成，安装脚本只下载对应架构的文件并校验。不要附带音频、歌词、字体或任何来自酷狗的内容。
 
 ### 安装后启动（`kgo`）
 
@@ -75,7 +113,7 @@ mv ~/go/bin/kgo-tui ~/.local/bin/kgo
 - 包名：模板选 `kgo-tui`（发布 tarball 版），而非 `kgo-tui-git`（VCS 版）。原因：仓库尚无 Release/tag，模板的 `pkgver` 与 tarball URL 均为占位、`sha256sums=('SKIP')`，发布前必须改成真实 sha256；这套流程只适用于发布 tarball。若改做 `-git` 包，可把 `source` 换成 `git+https://github.com/rinnki-L/kgo-tui.git` 并长期保留 SKIP（VCS 源惯例）。
 - 依赖：`depends=('alsa-lib')`；`optdepends=('pipewire-pulse: PipeWire 下的 PulseAudio 兼容' 'libpulse: PulseAudio 后端')`。
 - 构建依赖：`makedepends=('go')`；若上游要求特定 Go 小版本，用 `go` 的版本约束或文档说明，而不是在 PKGBUILD 里下载私有工具链。
-- 构建：在 `build()` 中设置 `export GOPROXY=${GOPROXY:-https://goproxy.cn,direct}`、`export CGO_ENABLED=0`，执行 `go build -trimpath -ldflags "-s -w -X main.buildVersion=${pkgver}" -o kgo ./cmd/kgo-tui`。`buildVersion` 是 `cmd/kgo-tui/desktop.go` 里的变量，可用 `-X` 注入（用于 MPRIS 身份串）；TUI 界面显示的 `tui.Version` 是常量，不会被覆盖，发布前需在源码中同步（见第 1 节）。
+- 构建：在 `build()` 中设置 `export GOPROXY=${GOPROXY:-https://goproxy.cn,direct}`、`export CGO_ENABLED=0`，执行 `go build -trimpath -ldflags "-s -w -X main.buildVersion=${pkgver} -X github.com/rinnki-L/kgo-tui/internal/tui.Version=${pkgver}" -o kgo ./cmd/kgo-tui`。`buildVersion` 是 `cmd/kgo-tui/desktop.go` 里的变量（用于 MPRIS 身份串）；TUI 界面显示的 `tui.Version` 同样是变量，一并注入真实版本（见第 1 节）。
 - 安装：`install -Dm755 kgo "$pkgdir/usr/bin/kgo"`；`install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"`；README 与 docs 可按需安装到 `/usr/share/doc/$pkgname/`。包名仍为 `kgo-tui` 时，用 `provides=('kgo')` 声明安装后的命令名。
 - 不要安装 `session.json`、`device.json`、`volume.json`、日志或缓存；这些由程序首次启动时在用户 XDG 目录下创建，目录 0700，会话/设备文件 0600。
 

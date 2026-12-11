@@ -47,9 +47,11 @@ build() {
   export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
 
   # -trimpath 去掉本地路径；-X main.buildVersion 注入版本号（见 cmd/kgo-tui/desktop.go，
-  # 该变量用于 MPRIS 身份串）。注意 TUI 界面显示的 tui.Version 是常量，不会被 -X 覆盖，
-  # 二者默认值一致；如需界面也显示真实版本，发布前在源码中同步常量（见 docs/install.md）。
-  go build -trimpath -ldflags "-s -w -X main.buildVersion=${pkgver}" -o kgo ./cmd/kgo-tui
+  # 该变量用于 MPRIS 身份串）。TUI 界面显示的 tui.Version 同样是变量，一并注入，
+  # 避免界面版本与包版本不一致（见 docs/install.md）。
+  go build -trimpath \
+    -ldflags "-s -w -X main.buildVersion=${pkgver} -X github.com/rinnki-L/kgo-tui/internal/tui.Version=${pkgver}" \
+    -o kgo ./cmd/kgo-tui
 }
 
 check() {
