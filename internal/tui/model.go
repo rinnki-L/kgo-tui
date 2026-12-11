@@ -16,8 +16,10 @@ import (
 	"github.com/rinnki-L/kgo-tui/internal/theme"
 )
 
-// Version 是设置页展示的版本号；发布时由构建脚本替换。
-const Version = "0.1.0-dev"
+// Version 是设置页展示的版本号，默认值保持不变。
+// 发布构建通过 -ldflags "-X github.com/rinnki-L/kgo-tui/internal/tui.Version=<tag>" 注入，
+// 因此这里必须是变量而不是常量，否则 -X 无法覆盖。
+var Version = "0.1.0-dev"
 
 // 帧节奏，对应 docs/ui-ux.md §13 与 architecture.md §10。
 const (
