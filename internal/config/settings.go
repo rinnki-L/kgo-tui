@@ -17,6 +17,8 @@ type Settings struct {
 	Shuffle         bool      `json:"shuffle"`             // 随机播放
 	LyricsMode      string    `json:"lyrics_mode"`         // "text" / "translation" / ...
 	Theme           string    `json:"theme"`               // "auto" / "dark" / "light"
+	ThemePalette    string    `json:"theme_palette"`       // 配色预设，见 ThemePaletteValues；缺省与非法值回落 classic
+	ThemePaletteRaw string    `json:"-"`                   // 仅内存诊断：非法配色的原始值，供启动回落提示；不写盘
 	ImageProtocol   string    `json:"image_protocol"`      // "auto" / "kitty" / "iterm2" / "sixel" / "half" / "off"
 	HTTPConcurrency int       `json:"http_concurrency"`    // HTTP 并发上限
 	Equalizer       []float64 `json:"equalizer,omitempty"` // 10 段均衡器增益（dB），空切片=全平
@@ -28,6 +30,22 @@ type Settings struct {
 // 自动 → Kitty → iTerm2 → Sixel → 半块 → 关闭。
 // 空值与非法值在 Normalize 中一律回落 "auto"。
 var ImageProtocolValues = []string{"auto", "kitty", "iterm2", "sixel", "half", "off"}
+
+// ThemePaletteValues 是配色预设的合法持久化取值，顺序与设置页 ←/→ 循环顺序一致：
+// 经典 → 冷蓝 → 暖橙 → 森林绿 → 高对比。
+// 空值（旧配置）与非法值在 Normalize 中一律回落 "classic"。
+// 取值必须与 internal/theme.Palettes 的 ID 一致，由 tui 的测试交叉校验。
+var ThemePaletteValues = []string{"classic", "ocean", "amber", "forest", "contrast"}
+
+// ValidThemePalette 报告 v 是否为受支持的配色预设。
+func ValidThemePalette(v string) bool {
+	for _, p := range ThemePaletteValues {
+		if p == v {
+			return true
+		}
+	}
+	return false
+}
 
 // ValidImageProtocol 报告 v 是否为受支持的图片协议取值。
 func ValidImageProtocol(v string) bool {
@@ -46,6 +64,7 @@ func DefaultSettings() Settings {
 		Shuffle:         false,
 		LyricsMode:      "text",
 		Theme:           "auto",
+		ThemePalette:    "classic",
 		ImageProtocol:   "auto",
 		HTTPConcurrency: 4,
 		Equalizer:       []float64{}, // 空切片=全平
@@ -76,6 +95,15 @@ func (s Settings) Normalize() Settings {
 	}
 	if s.Theme == "" {
 		s.Theme = d.Theme
+	}
+	// 配色预设：空值（旧配置缺省）与非法值一律回落默认经典。
+	// 非法值的原始值留在 ThemePaletteRaw（json:"-"），供 UI 提示一次；
+	// 合法值与空值不产生诊断信息。
+	if !ValidThemePalette(s.ThemePalette) {
+		if s.ThemePalette != "" {
+			s.ThemePaletteRaw = s.ThemePalette
+		}
+		s.ThemePalette = d.ThemePalette
 	}
 	if s.LyricsMode == "" {
 		s.LyricsMode = d.LyricsMode

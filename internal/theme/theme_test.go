@@ -8,6 +8,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
+
+	"github.com/rinnki-L/kgo-tui/internal/config"
 )
 
 func TestThemeTokens(t *testing.T) {
@@ -167,5 +169,88 @@ func TestContrastRatioLimits(t *testing.T) {
 	}
 	if got := ContrastRatio(white, white); got != 1 {
 		t.Fatalf("同色对比度 = %v, want 1", got)
+	}
+}
+
+func TestPaletteCatalog(t *testing.T) {
+	if len(Palettes) < 4 || len(Palettes) > 5 {
+		t.Fatalf("配色预设数量 = %d, want 4–5", len(Palettes))
+	}
+	seen := map[string]bool{}
+	for _, p := range Palettes {
+		if p.ID == "" || p.Label == "" {
+			t.Errorf("配色缺少 ID/Label: %+v", p)
+		}
+		if seen[p.ID] {
+			t.Errorf("配色 ID 重复: %q", p.ID)
+		}
+		seen[p.ID] = true
+		if p.Dark.Mode != ModeDark || p.Light.Mode != ModeLight {
+			t.Errorf("%s: 深/浅模式字段错误 %v/%v", p.ID, p.Dark.Mode, p.Light.Mode)
+		}
+		if !ValidPalette(p.ID) {
+			t.Errorf("ValidPalette(%q) = false", p.ID)
+		}
+	}
+	if !ValidPalette(DefaultPalette) {
+		t.Errorf("默认配色 %q 不合法", DefaultPalette)
+	}
+	if ValidPalette("neon") {
+		t.Error("未知配色不应合法")
+	}
+	if got := PaletteFor("neon", ModeDark).Accent; got != Dark().Accent {
+		t.Error("未知配色应回落到经典深色")
+	}
+	if got := PaletteLabel("neon"); got != Palettes[0].Label {
+		t.Errorf("未知配色标签 = %q, want 经典", got)
+	}
+	if got := PaletteFor("classic", ModeLight).Accent; got != Light().Accent {
+		t.Error("classic 浅色应与 Light() 一致")
+	}
+}
+
+// TestPaletteContrast 断言每套配色、两种明暗下正文与关键前景色对比度 ≥4.5:1。
+func TestPaletteContrast(t *testing.T) {
+	tokens := []struct {
+		name string
+		pick func(Theme) color.Color
+	}{
+		{"Text", func(th Theme) color.Color { return th.Text }},
+		{"Muted", func(th Theme) color.Color { return th.Muted }},
+		{"Accent", func(th Theme) color.Color { return th.Accent }},
+		{"Playing", func(th Theme) color.Color { return th.Playing }},
+		{"Warning", func(th Theme) color.Color { return th.Warning }},
+		{"Error", func(th Theme) color.Color { return th.Error }},
+	}
+	for _, p := range Palettes {
+		for _, mode := range []Mode{ModeDark, ModeLight} {
+			th := PaletteFor(p.ID, mode)
+			bg := th.Background()
+			for _, tok := range tokens {
+				if got := ContrastRatio(tok.pick(th), bg); got < 4.5 {
+					t.Errorf("%s/%v %s 对比度 = %.2f < 4.5", p.ID, mode, tok.name, got)
+				}
+			}
+			// 选中行以 Text 叠在 Selection 背景上，也必须清晰可读。
+			if got := ContrastRatio(th.Text, th.Selection); got < 4.5 {
+				t.Errorf("%s/%v Text/Selection 对比度 = %.2f < 4.5", p.ID, mode, got)
+			}
+			// 面板与输入框上的正文同样需要可读。
+			if got := ContrastRatio(th.Text, th.Panel); got < 4.5 {
+				t.Errorf("%s/%v Text/Panel 对比度 = %.2f < 4.5", p.ID, mode, got)
+			}
+		}
+	}
+}
+
+// TestPaletteIDsMatchConfig 防止 theme 与 config 的配色取值列表漂移。
+func TestPaletteIDsMatchConfig(t *testing.T) {
+	if len(Palettes) != len(config.ThemePaletteValues) {
+		t.Fatalf("theme 预设数 %d != config 列表 %d", len(Palettes), len(config.ThemePaletteValues))
+	}
+	for i, p := range Palettes {
+		if p.ID != config.ThemePaletteValues[i] {
+			t.Errorf("第 %d 套配色 theme=%q config=%q", i, p.ID, config.ThemePaletteValues[i])
+		}
 	}
 }

@@ -487,7 +487,7 @@ func New(pb player.Playback, opts ...Option) Model {
 		volume:   defaultVolume,
 		status:   "骨架就绪 · 按 1–8 切页 · ? 帮助 · q 退出",
 		queue:    player.NewQueue(),
-		settings: config.Settings{Gapless: true},
+		settings: config.Settings{Gapless: true, ThemePalette: theme.DefaultPalette},
 		lyrics:   map[string][]kugou.LyricLine{},
 		liked:    map[string]bool{},
 		fm:       fmState{mode: kugou.FMModeNormal},

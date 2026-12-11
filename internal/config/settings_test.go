@@ -338,3 +338,73 @@ func TestSettingsImageProtocolPersistence(t *testing.T) {
 		t.Fatalf("读回图片协议 = %q, want auto", loaded.ImageProtocol)
 	}
 }
+
+func TestSettingsThemePaletteDefaultAndCompatibility(t *testing.T) {
+	if got := DefaultSettings().ThemePalette; got != "classic" {
+		t.Fatalf("默认配色 = %q, want classic", got)
+	}
+
+	// 旧配置缺少 theme_palette 字段时应静默回落到 classic。
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"quality":"320","theme":"dark"}`
+	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("旧配置应能正常读取: %v", err)
+	}
+	if loaded.ThemePalette != "classic" {
+		t.Fatalf("旧配置缺省配色 = %q, want classic", loaded.ThemePalette)
+	}
+}
+
+func TestSettingsThemePaletteNormalize(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"空值", "", "classic"},
+		{"经典", "classic", "classic"},
+		{"冷蓝", "ocean", "ocean"},
+		{"暖橙", "amber", "amber"},
+		{"森林绿", "forest", "forest"},
+		{"高对比", "contrast", "contrast"},
+		{"非法值", "neon", "classic"},
+		{"大小写不符", "Ocean", "classic"},
+		{"数字字符串", "3", "classic"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := Settings{ThemePalette: c.in}.Normalize().ThemePalette
+			if got != c.want {
+				t.Fatalf("Normalize(%q).ThemePalette = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+func TestSettingsThemePaletteRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	s := DefaultSettings()
+	s.Theme = "light"
+	s.ThemePalette = "forest"
+	if err := SaveSettings(path, s); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"theme_palette": "forest"`) {
+		t.Fatalf("JSON 应包含 theme_palette=forest: %s", data)
+	}
+	loaded, err := LoadSettings(path)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if loaded.ThemePalette != "forest" || loaded.Theme != "light" {
+		t.Fatalf("配色/主题往返 = %q/%q", loaded.ThemePalette, loaded.Theme)
+	}
+}

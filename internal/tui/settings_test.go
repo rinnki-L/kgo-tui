@@ -118,7 +118,7 @@ func TestSettingsThemeAppliesImmediately(t *testing.T) {
 func TestSettingsImageProtocolCycleAndPersistence(t *testing.T) {
 	store := &staticStore{load: config.DefaultSettings()}
 	m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(store)))
-	m = settingsCursorTo(t, m, 4)
+	m = settingsCursorTo(t, m, settingsImageRow)
 
 	// 从默认 auto 开始向右循环：kitty → iterm2 → sixel → half → off → auto。
 	want := []struct {
@@ -285,5 +285,154 @@ func TestSettingsSnapshots(t *testing.T) {
 		m := openSettings(t, newSizedWithStore(t, w, h, WithSettingsStore(&staticStore{load: config.DefaultSettings()})))
 		assertFullFrame(t, m, w, h)
 		goldenView(t, fmt.Sprintf("settings-%dx%d", w, h), m)
+	}
+}
+
+func TestSettingsPaletteCycleAndPersistence(t *testing.T) {
+	store := &staticStore{load: config.DefaultSettings()}
+	m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(store)))
+	m = settingsCursorTo(t, m, settingsPaletteRow)
+	if m.settings.ThemePalette != "classic" {
+		t.Fatalf("初始配色 = %q, want classic", m.settings.ThemePalette)
+	}
+	modeBefore := m.settings.Theme
+
+	want := []string{"ocean", "amber", "forest", "contrast", "classic"}
+	for _, key := range want {
+		next, cmd := press(t, m, keyPress(tea.KeyRight, ""))
+		if !strings.Contains(next.status, "配色：") || !strings.Contains(next.status, "已立即生效") {
+			t.Fatalf("状态 = %q", next.status)
+		}
+		m = execCmd(t, next, cmd)
+		if m.settings.ThemePalette != key {
+			t.Fatalf("配色 = %q, want %q", m.settings.ThemePalette, key)
+		}
+		if m.settings.Theme != modeBefore {
+			t.Fatalf("切配色不应改明暗模式：%q -> %q", modeBefore, m.settings.Theme)
+		}
+		if m.theme.Mode != theme.ModeDark {
+			t.Fatalf("切配色后模式 = %v, want dark", m.theme.Mode)
+		}
+		wantTheme := theme.PaletteFor(key, theme.ModeDark)
+		if m.theme.Accent != wantTheme.Accent || m.theme.Selection != wantTheme.Selection {
+			t.Fatalf("%s 未即时生效：%+v", key, m.theme)
+		}
+		if store.saved == nil || store.saved.ThemePalette != key {
+			t.Fatalf("配色未持久化：%+v, want %q", store.saved, key)
+		}
+	}
+
+	// 向左回绕：classic → contrast。
+	next, cmd := press(t, m, keyPress(tea.KeyLeft, ""))
+	m = execCmd(t, next, cmd)
+	if m.settings.ThemePalette != "contrast" {
+		t.Fatalf("左移回绕后配色 = %q, want contrast", m.settings.ThemePalette)
+	}
+	if !strings.Contains(plainContent(m.View()), "‹ 高对比 ›") {
+		t.Fatalf("设置页未显示高对比\n%s", plainContent(m.View()))
+	}
+}
+
+func TestSettingsPaletteKeepsLightMode(t *testing.T) {
+	settings := config.DefaultSettings()
+	settings.Theme = "light"
+	store := &staticStore{load: settings}
+	m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(store)))
+	if m.theme.Mode != theme.ModeLight {
+		t.Fatalf("初始模式 = %v, want light", m.theme.Mode)
+	}
+	m = settingsCursorTo(t, m, settingsPaletteRow)
+	next, cmd := press(t, m, keyPress(tea.KeyRight, ""))
+	m = execCmd(t, next, cmd)
+	if m.theme.Mode != theme.ModeLight {
+		t.Fatalf("切配色后模式 = %v, want light", m.theme.Mode)
+	}
+	if m.settings.Theme != "light" {
+		t.Fatalf("切配色不应改主题行：%q", m.settings.Theme)
+	}
+	want := theme.PaletteFor("ocean", theme.ModeLight)
+	if m.theme.Accent != want.Accent {
+		t.Fatalf("浅色冷蓝 Accent = %v, want %v", m.theme.Accent, want.Accent)
+	}
+	if store.saved == nil || store.saved.Theme != "light" || store.saved.ThemePalette != "ocean" {
+		t.Fatalf("持久化 = %+v", store.saved)
+	}
+}
+
+func TestSettingsInvalidPaletteFallback(t *testing.T) {
+	settings := config.DefaultSettings()
+	settings.Theme = "dark"
+	settings.ThemePalette = "neon"
+	store := &staticStore{load: settings}
+	m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(store)))
+	if m.settings.ThemePalette != "classic" {
+		t.Fatalf("非法配色未回落：%q", m.settings.ThemePalette)
+	}
+	if m.theme.Accent != theme.PaletteFor("classic", theme.ModeDark).Accent {
+		t.Fatal("非法配色应使用经典取色")
+	}
+	if !strings.Contains(m.settingsNote, "配色 neon 不可用") || !strings.Contains(m.settingsNote, "已回落到经典") {
+		t.Fatalf("回落提示 = %q", m.settingsNote)
+	}
+}
+
+func TestThemePaletteCombinationColors(t *testing.T) {
+	cases := []struct {
+		name    string
+		theme   string
+		palette string
+		mode    theme.Mode
+	}{
+		{"深色冷蓝", "dark", "ocean", theme.ModeDark},
+		{"浅色冷蓝", "light", "ocean", theme.ModeLight},
+		{"深色森林绿", "dark", "forest", theme.ModeDark},
+		{"浅色森林绿", "light", "forest", theme.ModeLight},
+		{"深色高对比", "dark", "contrast", theme.ModeDark},
+		{"浅色暖橙", "light", "amber", theme.ModeLight},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			settings := config.DefaultSettings()
+			settings.Theme = c.theme
+			settings.ThemePalette = c.palette
+			m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(&staticStore{load: settings})))
+			want := theme.PaletteFor(c.palette, c.mode)
+			if m.theme.Mode != c.mode || m.theme.Accent != want.Accent || m.theme.Panel != want.Panel {
+				t.Fatalf("组合取色 = %+v, want palette %s/%v", m.theme, c.palette, c.mode)
+			}
+			if !strings.Contains(plainContent(m.View()), "‹ "+theme.PaletteLabel(c.palette)+" ›") {
+				t.Fatalf("设置页未显示配色 %s", c.palette)
+			}
+		})
+	}
+}
+
+func TestSettingsPaletteSnapshots(t *testing.T) {
+	cases := []struct {
+		name    string
+		theme   string
+		palette string
+	}{
+		{"settings-palette-ocean-dark-120x40", "dark", "ocean"},
+		{"settings-palette-ocean-light-120x40", "light", "ocean"},
+		{"settings-palette-forest-dark-120x40", "dark", "forest"},
+		{"settings-palette-forest-light-120x40", "light", "forest"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			settings := config.DefaultSettings()
+			settings.Theme = c.theme
+			settings.ThemePalette = c.palette
+			m := openSettings(t, newSizedWithStore(t, 120, 40, WithSettingsStore(&staticStore{load: settings})))
+			assertFullFrame(t, m, 120, 40)
+			frame := plainContent(m.View())
+			if !strings.Contains(frame, "▸ 音质") {
+				t.Fatalf("选中态缺少 ▸\n%s", frame)
+			}
+			if !strings.Contains(frame, "‹ "+theme.PaletteLabel(c.palette)+" ›") {
+				t.Fatalf("快照未显示配色行\n%s", frame)
+			}
+			goldenView(t, c.name, m)
+		})
 	}
 }

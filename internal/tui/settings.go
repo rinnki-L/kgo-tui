@@ -14,12 +14,14 @@ import (
 
 // settingsRows 是设置页的固定行数（版本行为只读信息）。
 const (
-	settingsRows         = 10
-	settingsVolumeRow    = 5
-	settingsVersionRow   = 6
-	settingsEqualizerRow = 7
-	settingsGaplessRow   = 8
-	settingsCrossfeedRow = 9
+	settingsRows         = 11
+	settingsPaletteRow   = 4
+	settingsImageRow     = 5
+	settingsVolumeRow    = 6
+	settingsVersionRow   = 7
+	settingsEqualizerRow = 8
+	settingsGaplessRow   = 9
+	settingsCrossfeedRow = 10
 )
 
 // crossfeedKeys 是交叉馈送档位的持久化取值，顺序与 player.CrossfeedPreset 一致。
@@ -74,6 +76,25 @@ func imageProtocolHint(v string) string {
 	default:
 		return ""
 	}
+}
+
+// paletteLabel 把持久化取值映射为中文标签；未知值按经典处理。
+func paletteLabel(v string) string {
+	return theme.PaletteLabel(v)
+}
+
+// nextPalette 在配色预设间循环，delta 为 ±1；未知起点按经典。
+func nextPalette(v string, delta int) string {
+	n := len(config.ThemePaletteValues)
+	idx := 0
+	for i, key := range config.ThemePaletteValues {
+		if key == v {
+			idx = i
+			break
+		}
+	}
+	idx = (idx + delta%n + n) % n
+	return config.ThemePaletteValues[idx]
 }
 
 // equalizerFreqLabels 是 10 段 EQ 的频率标签，与 player.EqualizerBands 对齐。
@@ -254,6 +275,8 @@ func settingsSaveCmd(store SettingsStore, s config.Settings) tea.Cmd {
 func (m *Model) applySettings() {
 	var notes []string
 	rawProtocol := m.settings.ImageProtocol
+	rawPalette := m.settings.ThemePalette
+	paletteFallback := m.settings.ThemePaletteRaw
 	s := m.settings.Normalize()
 
 	switch s.Quality {
@@ -274,19 +297,33 @@ func (m *Model) applySettings() {
 		s.LyricsMode = "text"
 		m.lyric.mode = lyricOriginal
 	}
+	mode := m.theme.Mode
 	switch s.Theme {
-	case "dark", "light":
-		m.applyThemeMode(themeModeFromSetting(s.Theme))
+	case "dark":
+		mode = theme.ModeDark
+	case "light":
+		mode = theme.ModeLight
 	case "auto", "":
 		s.Theme = themeModeSetting(m.theme.Mode)
 	default:
 		s.Theme = themeModeSetting(m.theme.Mode)
 		notes = append(notes, "主题值不可用，已回落到当前主题")
 	}
+	// 明暗模式与配色预设组合生效；切换配色不改变明暗模式。
+	m.applyTheme(mode, s.ThemePalette)
 	// Normalize 已把非法值与空值收敛到 auto；这里再补一条针对非法值的回落提示。
 	if rawProtocol != "" && !config.ValidImageProtocol(rawProtocol) {
 		notes = append(notes, "图片协议 "+rawProtocol+" 不可用，已按自动处理")
 	}
+	// 旧配置缺少 theme_palette（空值）静默采用经典；只有显式非法值才提示。
+	// 直接从 store 读到的原始非法值、以及 config.Normalize 留在 ThemePaletteRaw
+	// 的诊断值都算数；提示一次后清掉内存诊断，避免每次重载重复刷屏。
+	if rawPalette != "" && !config.ValidThemePalette(rawPalette) {
+		notes = append(notes, "配色 "+rawPalette+" 不可用，已回落到经典")
+	} else if paletteFallback != "" {
+		notes = append(notes, "配色 "+paletteFallback+" 不可用，已回落到经典")
+	}
+	s.ThemePaletteRaw = ""
 	m.imageProtocol = imageProtocolLabel(s.ImageProtocol)
 	m.settings = s
 	m.quality = qualityForSetting(s.Quality)
@@ -349,11 +386,16 @@ func themeModeSetting(mode theme.Mode) string {
 	return "dark"
 }
 
-// applyThemeMode 立即把主题反映到当前界面。
-func (m *Model) applyThemeMode(mode theme.Mode) {
-	m.theme = theme.ForMode(mode)
+// applyTheme 立即把「明暗模式 + 配色预设」反映到当前界面。
+func (m *Model) applyTheme(mode theme.Mode, palette string) {
+	m.theme = theme.PaletteFor(palette, mode)
 	m.styles = m.theme.Styles()
 	m.ui = newRenderKit(m.theme, m.styles)
+}
+
+// applyThemeMode 在当前配色预设下切换明暗模式。
+func (m *Model) applyThemeMode(mode theme.Mode) {
+	m.applyTheme(mode, m.settings.ThemePalette)
 }
 
 // settingsQualityIndex 返回当前音质在 128/320/FLAC/Hi-Res 中的下标。
@@ -404,7 +446,17 @@ func (m *Model) adjustSettings(delta int) tea.Cmd {
 			return tea.Batch(save, tea.ClearScreen)
 		}
 		return tea.ClearScreen
-	case 4:
+	case settingsPaletteRow:
+		// 只换配色预设，沿用当前明暗模式；不重置设置里的主题行。
+		m.settings.ThemePalette = nextPalette(m.settings.ThemePalette, delta)
+		m.applyTheme(m.theme.Mode, m.settings.ThemePalette)
+		m.status = "配色：" + paletteLabel(m.settings.ThemePalette) + "（已立即生效）"
+		// 换色后清屏，避免旧配色残留在终端。
+		if save := m.persistSettings(); save != nil {
+			return tea.Batch(save, tea.ClearScreen)
+		}
+		return tea.ClearScreen
+	case settingsImageRow:
 		m.settings.ImageProtocol = nextImageProtocol(m.settings.ImageProtocol, delta)
 		m.imageProtocol = imageProtocolLabel(m.settings.ImageProtocol)
 		m.status = "图片协议：" + m.imageProtocol + imageProtocolHint(m.settings.ImageProtocol) + "（下次启动生效）"
@@ -553,8 +605,10 @@ func (m Model) settingsRowValues() [settingsRows][3]string {
 	rows[2] = [3]string{"随机播放", onOff(m.settings.Shuffle), "‹ " + onOff(m.settings.Shuffle) + " ›"}
 	themeValue := themeLabel(m.settings.Theme)
 	rows[3] = [3]string{"主题", themeValue, "‹ " + themeValue + " ›"}
+	paletteValue := paletteLabel(m.settings.ThemePalette)
+	rows[settingsPaletteRow] = [3]string{"配色", paletteValue, "‹ " + paletteValue + " ›"}
 	imageValue := imageProtocolLabel(m.settings.ImageProtocol)
-	rows[4] = [3]string{"图片协议", imageValue, "‹ " + imageValue + " ›（下次启动）"}
+	rows[settingsImageRow] = [3]string{"图片协议", imageValue, "‹ " + imageValue + " ›（下次启动）"}
 	volume := fmt.Sprintf("%d%%", m.volume)
 	rows[settingsVolumeRow] = [3]string{"音量", volume, "‹ " + volume + " ›（即时保存）"}
 	rows[settingsVersionRow] = [3]string{"版本", Version, "kgo-tui " + Version}
@@ -631,7 +685,10 @@ func settingsNotes(m Model) []string {
 	if m.settingsCursor == 1 {
 		notes = append(notes, "歌词模式：原文/翻译/罗马音/组合循环，即时生效")
 	}
-	if m.settingsCursor == 4 {
+	if m.settingsCursor == settingsPaletteRow {
+		notes = append(notes, "配色：←/→ 在 经典/冷蓝/暖橙/森林绿/高对比 间循环，与明暗模式组合即时生效")
+	}
+	if m.settingsCursor == settingsImageRow {
 		notes = append(notes, "图片协议：自动/Kitty/iTerm2/Sixel/半块/关闭循环；具体协议需终端支持，半块彩色终端始终可用")
 	}
 	if m.settingsCursor == settingsEqualizerRow {
