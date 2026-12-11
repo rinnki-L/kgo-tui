@@ -330,29 +330,59 @@ func (c *Client) cloudCall(ctx context.Context, path string, plain []byte, userI
 // aes key 解密后才是普通外壳。成功时 status=1/error_code=0，data.info 是
 // 被删歌单对象数组（含 listid），外带 list_count/total_ver；业务失败则是
 // status/error_code/msg 外壳。
-// 因此顺序为：已是 JSON 直接用；否则先按 base64 解（兼容上游部分路径），
-// 再按原始密文解；都失败才归为“无法确认”。
+// 判定顺序不能只看首字节：原始 AES-CBC 密文首字节是随机的，约 2/256 概率
+// 恰好落在 '{'(0x7b) 或 '['(0x5b) 上；若据此认为“已是明文”就会把密文直接
+// ParseEnvelope 解析失败，把成功/业务失败误报成“无法确认”。因此改为以
+// “能否解析出信封”为准：先试 ParseEnvelope(原文)；失败再依次尝试
+// base64 解码后 AES 解密、原始 AES 解密，任一解出可解析信封即采用；
+// 全部失败才归为“无法确认”。解密后的 envelope 仍按 status/error_code 分类。
 func decryptPlaylistAESResponse(resp *Response, aesKey, action string) error {
-	plain := bytes.TrimSpace(resp.Body)
-	if len(plain) > 0 && plain[0] != '{' && plain[0] != '[' {
-		decoded := false
-		if raw, err := base64.StdEncoding.DecodeString(string(plain)); err == nil {
-			if dec, derr := playlistAESDecrypt(raw, aesKey); derr == nil {
-				plain = dec
-				decoded = true
-			}
+	// 注意：绝不可对原始密文先 TrimSpace 再解密。原始 AES-CBC 密文首/尾字节是
+	// 随机的，约 6/256 的概率落在空白字节（\t\n\v\f\r 空格）上；TrimSpace 会把
+	// 它们删掉，使密文不再是块大小整数倍，解密必失败（且与首字节 '{'/'[' 一样
+	// 会把成功/业务失败误报成“无法确认”）。因此解密一律用未裁剪的原始字节。
+	body := resp.Body
+	trimmed := bytes.TrimSpace(body)
+
+	// 1. 已是明文 JSON（服务端未加密回退、网关错误页等）：直接用。
+	parseErr := error(nil)
+	if env, err := ParseEnvelope(trimmed); err == nil {
+		return playlistWriteConfirmed(&Response{StatusCode: resp.StatusCode, Body: trimmed, Envelope: env}, action)
+	} else {
+		parseErr = err
+	}
+
+	// decryptEnvelope 尝试对一段字节做 AES 解密并解析信封；两者都成功才算命中。
+	decryptEnvelope := func(data []byte) (*Response, bool) {
+		dec, err := playlistAESDecrypt(data, aesKey)
+		if err != nil {
+			return nil, false
 		}
-		if !decoded {
-			if dec, derr := playlistAESDecrypt(plain, aesKey); derr == nil {
-				plain = dec
-			}
+		env, err := ParseEnvelope(dec)
+		if err != nil {
+			return nil, false
+		}
+		return &Response{StatusCode: resp.StatusCode, Body: dec, Envelope: env}, true
+	}
+
+	// 2. 原始密文：先按 base64（兼容上游部分路径），再按原始字节解密；
+	//    任一 decrypt 成功且结果能解析成信封即采用。
+	if raw, derr := base64.StdEncoding.DecodeString(string(trimmed)); derr == nil {
+		if out, ok := decryptEnvelope(raw); ok {
+			return playlistWriteConfirmed(out, action)
 		}
 	}
-	env, err := ParseEnvelope(plain)
-	if err != nil {
-		return fmt.Errorf("%s失败：响应无法解析，操作结果未知: %w: %w", action, ErrPlaylistWriteUnconfirmed, err)
+	if out, ok := decryptEnvelope(body); ok {
+		return playlistWriteConfirmed(out, action)
 	}
-	return playlistWriteConfirmed(&Response{StatusCode: resp.StatusCode, Body: plain, Envelope: env}, action)
+	if len(trimmed) != len(body) {
+		if out, ok := decryptEnvelope(trimmed); ok {
+			return playlistWriteConfirmed(out, action)
+		}
+	}
+
+	// 3. 所有路径都解不出可解析信封：确实无法确认，保持哨兵语义。
+	return fmt.Errorf("%s失败：响应无法解析，操作结果未知: %w: %w", action, ErrPlaylistWriteUnconfirmed, parseErr)
 }
 
 // addListID 从 add_list 响应读取新歌单 id。实测 id 在 data.info.listid；

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -292,6 +293,120 @@ func TestDeletePlaylistDecryptsRawBizError(t *testing.T) {
 	}
 	if errors.Is(err, ErrPlaylistWriteUnconfirmed) {
 		t.Errorf("解密成功后的业务失败不应归为无法确认: %v", err)
+	}
+}
+
+// encryptRawWithFirstByte 用不同的 6 位十六进制 aes key 逐个尝试，找到使
+// 原始 AES-CBC 密文首字节恰为 want 的 key；用于确定性复现“首字节随机撞上
+// '{'/'[' 被误判为明文”的缺陷（实测约 2/256，正常重试 200 次内必中）。
+func encryptRawWithFirstByte(t *testing.T, plain []byte, want byte) ([]byte, string) {
+	t.Helper()
+	for i := 0; i < 1<<20; i++ {
+		key := fmt.Sprintf("%06x", i)
+		enc, err := cloudAESEncrypt(plain, key)
+		if err != nil {
+			t.Fatalf("加密: %v", err)
+		}
+		if len(enc) > 0 && enc[0] == want {
+			return enc, key
+		}
+	}
+	t.Fatalf("未能在 2^20 次内找到首字节为 %#x 的密文", want)
+	return nil, ""
+}
+
+// TestDeletePlaylistDecryptsRawCiphertextWithJSONFirstByte 确定性复现并锁定
+// 修复：原始密文首字节恰好是 '{' 或 '[' 时，旧逻辑会把它当明文 JSON，导致
+// 解密成功却被报成 ErrPlaylistWriteUnconfirmed；新逻辑按“能否解析信封”判定，
+// 仍能正确解密并按 status/error_code 分类。
+func TestDeletePlaylistDecryptsRawCiphertextWithJSONFirstByte(t *testing.T) {
+	cases := []struct {
+		name    string
+		fixture string
+		bizErr  bool
+	}{
+		{"业务失败", "playlist_cloud_biz_error.json", true},
+		{"成功", "playlist_delete_ok.json", false},
+	}
+	for _, tc := range cases {
+		plain := playlistFixture(t, tc.fixture)
+		for _, first := range []byte{'{', '['} {
+			t.Run(fmt.Sprintf("%s-首字节%#x", tc.name, first), func(t *testing.T) {
+				enc, key := encryptRawWithFirstByte(t, plain, first)
+				if enc[0] != first {
+					t.Fatalf("构造密文首字节 = %#x，期望 %#x", enc[0], first)
+				}
+				err := decryptPlaylistAESResponse(&Response{StatusCode: http.StatusOK, Body: enc}, key, "删除歌单")
+				if tc.bizErr {
+					if err == nil || !strings.Contains(err.Error(), "签名或接口校验失败") {
+						t.Fatalf("错误 = %v，期望解密后的业务错误分类", err)
+					}
+					if errors.Is(err, ErrPlaylistWriteUnconfirmed) {
+						t.Errorf("业务失败不应归为无法确认: %v", err)
+					}
+				} else if err != nil {
+					t.Fatalf("成功响应解密后应无错，得到: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// TestDeletePlaylistDecryptsCiphertextWithWhitespaceEdge 锁定“原始密文不能被
+// TrimSpace 破坏”：密文首/尾字节恰为空白字节时，解密仍必须成功并按 status
+// 分类，而不是被裁掉字节后解不出而报“无法确认”。
+func TestDeletePlaylistDecryptsCiphertextWithWhitespaceEdge(t *testing.T) {
+	plain := playlistFixture(t, "playlist_cloud_biz_error.json")
+	isSpace := func(b byte) bool {
+		return b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' || b == ' '
+	}
+	find := func(edge func(enc []byte) bool) ([]byte, string) {
+		for i := 0; i < 1<<20; i++ {
+			key := fmt.Sprintf("%06x", i)
+			enc, err := cloudAESEncrypt(plain, key)
+			if err != nil {
+				t.Fatalf("加密: %v", err)
+			}
+			if len(enc) > 0 && edge(enc) {
+				return enc, key
+			}
+		}
+		t.Fatal("未能构造出满足条件的密文")
+		return nil, ""
+	}
+	cases := map[string]func([]byte) bool{
+		"首字节空白": func(enc []byte) bool { return isSpace(enc[0]) },
+		"尾字节空白": func(enc []byte) bool { return isSpace(enc[len(enc)-1]) },
+	}
+	for name, edge := range cases {
+		t.Run(name, func(t *testing.T) {
+			enc, key := find(edge)
+			err := decryptPlaylistAESResponse(&Response{StatusCode: http.StatusOK, Body: enc}, key, "删除歌单")
+			if err == nil || !strings.Contains(err.Error(), "签名或接口校验失败") {
+				t.Fatalf("错误 = %v，期望解密后的业务错误分类", err)
+			}
+			if errors.Is(err, ErrPlaylistWriteUnconfirmed) {
+				t.Errorf("解密成功后的业务失败不应归为无法确认: %v", err)
+			}
+		})
+	}
+}
+
+// TestDeletePlaylistDecryptsBase64Response 保住 base64 路径：上游部分路径把
+// 密文 base64 后再返回，仍要能解出并分类。
+func TestDeletePlaylistDecryptsBase64Response(t *testing.T) {
+	plain := playlistFixture(t, "playlist_cloud_biz_error.json")
+	enc, err := cloudAESEncrypt(plain, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(base64.StdEncoding.EncodeToString(enc))
+	err = decryptPlaylistAESResponse(&Response{StatusCode: http.StatusOK, Body: body}, "secret", "删除歌单")
+	if err == nil || !strings.Contains(err.Error(), "签名或接口校验失败") {
+		t.Fatalf("错误 = %v，期望 base64 解密后的业务错误分类", err)
+	}
+	if errors.Is(err, ErrPlaylistWriteUnconfirmed) {
+		t.Errorf("base64 解密成功后的业务失败不应归为无法确认: %v", err)
 	}
 }
 
