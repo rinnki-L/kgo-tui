@@ -105,7 +105,7 @@ if [ -z "$version" ]; then
 fi
 
 asset="kgo-linux-$arch"
-download_base="$GITHUB_BASE/repos/$OWNER/$REPO/releases/download/$version"
+download_base="$GITHUB_BASE/$OWNER/$REPO/releases/download/$version"
 asset_url="$download_base/$asset"
 sums_url="$download_base/sha256sums.txt"
 
